@@ -9,7 +9,7 @@
 - **按需同步**：目录按需列出、文件按需下载；已缓存文件在后台保鲜；支持固定与释放缓存，大目录释放走可取消的后台任务并显示进度。
 - **多挂载**：可挂载个人空间或团队空间下的任意子目录，自定义挂载名称，多个挂载并行工作。
 - **本地写入**：写入走离线队列，支持草稿持久化、冲突保留与重启/断线恢复。
-- **桌面集成**：Qt 配置界面、Nemo 状态图标与右键菜单、systemd 用户服务、GIO 元数据探针、托盘不可用时回退 freedesktop 系统通知。
+- **桌面集成**：Qt 配置界面、systemd 用户服务、GIO 元数据探针、托盘不可用时回退 freedesktop 系统通知；文件管理器状态图标按需安装——Nemo（`drive-native-nemo`）、Nautilus（`drive-native-nautilus`）、Dolphin/KF6 叠加图标（`drive-native-dolphin`）是可选子包，主包不会自动安装文件管理器。
 - **权限与规模**：分层目录权限（ACL）过滤、大目录枚举、符号链接过滤，以及面向 20 万级以上节点的分页与增量视图。
 - **可观测与可恢复**：各阶段诊断计数、失败降级与自动恢复、数据库 schema 迁移前自动备份。
 
@@ -80,9 +80,9 @@ bash scripts/build-rpm.sh "$PWD/../drive-native-rpm"
 
 从发布的源码归档构建时，把配套 `SOURCE_COMMIT` 放在解压目录旁，并用 `export DRIVE_NATIVE_SOURCE_COMMIT="$(cat ../SOURCE_COMMIT)"`。kernel FUSE 测试套件需显式串行执行并设置 `DRIVE_NATIVE_FS_DIAGNOSTICS=1`（测试隔离要求，非产品行为）。
 
-RPM 构建机需要 Ubuntu 24.04 自带的 `rpm`/`rpmbuild` 4.18+、`rpm2cpio`、`cpio` 与 `binutils`；`scripts/build-rpm.sh` 会先构建并 staging，再把 GIO 模块重定位到 `/usr/lib64/gio/modules`，最后 `rpmbuild -bb` 并打印 NEVRA 与 sha256。`.deb` 与 `.rpm` 是独立构建实例：文件集合一致（deb 额外 `changelog.Debian.gz`/`copyright`），但原生二进制与 PyInstaller bundle 不保证逐字节相同。产物为 `drive-native-<版本>-1.x86_64.rpm`，可用 `sudo dnf install ./drive-native-*.rpm` 安装。RPM 目标基线是 glibc 2.39（Fedora 40+ / RHEL 10+，RHEL 8/9 不兼容），包未签名、未在真实 Fedora/RHEL 主机验证；构建、依赖映射、安装/卸载与限制见 [docs/RPM_INTEGRATION.md](docs/RPM_INTEGRATION.md)。
+RPM 构建机需要 Ubuntu 24.04 自带的 `rpm`/`rpmbuild` 4.18+、`rpm2cpio`、`cpio` 与 `binutils`；`scripts/build-rpm.sh` 会先构建并 staging，再把 GIO 模块重定位到 `/usr/lib64/gio/modules`，最后 `rpmbuild -bb` 并打印 NEVRA 与 sha256。`.deb` 与 `.rpm` 是独立构建实例（原生二进制与 PyInstaller bundle 不保证逐字节相同）；`.deb` 仍是单包并包含 Nemo/Nautilus 扩展，`.rpm` 则把它们拆成可选子包。产物为主包 `drive-native-<版本>-1.x86_64.rpm` 与可选子包 `drive-native-{nemo,nautilus,dolphin}-<版本>-1.x86_64.rpm`：`sudo dnf install ./drive-native-<版本>-1.x86_64.rpm` 只装主程序（不会拉入 Nemo/Nautilus），需要文件管理器状态图标时再显式安装对应子包（如 `sudo dnf install ./drive-native-dolphin-*.rpm`；KDE 主机安装 dolphin 时该插件也会作为 `Supplements` 弱依赖进入候选）。RPM 目标基线是 glibc 2.39（Fedora 40+ / RHEL 10+，RHEL 8/9 不兼容），包未签名、未在真实 Fedora/RHEL 主机验证；构建、依赖映射、安装/卸载与限制见 [docs/RPM_INTEGRATION.md](docs/RPM_INTEGRATION.md)。
 
-安装生成的 `.deb`（或 `.rpm`）后从应用菜单打开 Drive Native，首次配置连接地址、证书服务器名称与账号，并选择同步目录。凭据由用户输入并保存到 Secret Service；不要将凭据或用户数据库提交到 Git。仓库只保存源码、合成或脱敏测试夹具与维护文档，实验数据库、NAS 文件、官方二进制与旧安装包不进入 Git 历史。
+安装生成的 `.deb`（或 `.rpm`）后从应用菜单打开 Drive Native，首次配置连接地址、证书服务器名称与账号，并选择同步目录。凭据由用户输入并保存到系统钥匙串：KDE 下优先 KWallet（随登录自动解锁），GNOME/其他桌面走 Secret Service。从使用旧版 `gnome-keyring` 的安装升级时，第一次启动可能仍需手动输入一次 NAS 密码（旧凭据在 gnome-keyring 中，而 KDE 下该钥匙环不会随登录自动解锁，后台非交互读取会失败）；在 GUI 中成功输入一次后，新版会把凭据保存到系统钱包（KDE 为 KWallet），之后重启/登录应自动解锁。不要将凭据或用户数据库提交到 Git。仓库只保存源码、合成或脱敏测试夹具与维护文档，实验数据库、NAS 文件、官方二进制与旧安装包不进入 Git 历史。
 
 ## 未来计划
 
