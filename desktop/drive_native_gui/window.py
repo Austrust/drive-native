@@ -260,8 +260,10 @@ class MainWindow(QMainWindow):
         self.progress_again = False
         self.refresh_again = False
         self.pending_password = None
+        self.pending_password_remember = False
         self.auto_unlock_attempted = False
         self.keyring_job = None
+        self.keyring_save_job = None
         # In-flight transfer summary state (see refresh_transfers): a reply is
         # only applied while it still belongs to the visible page generation.
         self.transfer_loading = False
@@ -407,6 +409,13 @@ class MainWindow(QMainWindow):
         self.banner.setObjectName("message")
         self.banner.hide()
         content.addWidget(self.banner)
+        # Non-fatal keyring notice: saving a manually entered password is best
+        # effort and must never be surfaced as an error banner.
+        self.keyring_notice = QLabel()
+        self.keyring_notice.setWordWrap(True)
+        self.keyring_notice.setObjectName("muted")
+        self.keyring_notice.hide()
+        content.addWidget(self.keyring_notice)
         self.release_label = QLabel()
         self.release_label.setWordWrap(True)
         self.release_label.setObjectName("message")
@@ -805,7 +814,8 @@ class MainWindow(QMainWindow):
                 self, "解锁 Drive", "输入 NAS 账号密码", QLineEdit.Password
             )
             if ok and password:
-                self.unlock_if_matching(password)
+                self.clear_keyring_notice()
+                self.unlock_if_matching(password, remember=True)
             return
         wizard = SetupWizard(self, instance=self.instance, new_name=self.new_name)
         wizard.configured.connect(self.configured)
@@ -820,6 +830,7 @@ class MainWindow(QMainWindow):
         self.folder = ""
         self.auto_unlock_attempted = False
         self.pending_password = password
+        self.pending_password_remember = self.wizard_remembered()
         self.start_service(enable=True)
 
     def owns_catalog_transition(self, old_task, new_profile):
@@ -1266,8 +1277,10 @@ class MainWindow(QMainWindow):
             self.banner.hide()
         if state == "locked" and self.pending_password:
             password = self.pending_password
+            remember = self.pending_password_remember
             self.pending_password = None
-            self.unlock_if_matching(password)
+            self.pending_password_remember = False
+            self.unlock_if_matching(password, remember=remember)
         elif state == "locked" and self.profile and not self.auto_unlock_attempted:
             self.auto_unlock_attempted = True
             self.keyring_job = secret_job(self.profile["task_id"], self.keyring_loaded)
@@ -1282,14 +1295,27 @@ class MainWindow(QMainWindow):
             self.ready.emit()
             self.followup_refresh()
 
-    def unlock_if_matching(self, password):
+    def unlock_if_matching(self, password, *, remember=False):
+        """Unlock the current task with ``password``.
+
+        ``remember`` is set only for a password the user just typed in the GUI
+        (unlock dialog, or the setup wizard with "remember" checked): after a
+        successful unlock it is written back to the preferred keyring backend,
+        best effort.  The automatic keyring path never rewrites its own value.
+        A failed save must not affect the unlock result.
+        """
         owner = self.bus.owner
 
         def checked(data, error):
             if error or owner != self.bus.owner or not same_task(self.profile, data):
                 self.show_error("当前后台任务与配置不一致，未发送登录凭据。")
                 return
-            self.bus.call("Unlock", [password], self.action_done)
+            if remember:
+                def unlocked(reply, failure, password=password):
+                    self.manual_unlock_done(reply, failure, password)
+                self.bus.call("Unlock", [password], unlocked)
+            else:
+                self.bus.call("Unlock", [password], self.action_done)
 
         self.bus.call("GetOverview", callback=checked)
 
@@ -1298,6 +1324,47 @@ class MainWindow(QMainWindow):
             self.unlock_if_matching(password)
         elif error:
             self.show_error(error)
+
+    def wizard_remembered(self):
+        """True when the setup wizard asked to remember the credential.
+
+        The wizard stores the credential itself; this flag only lets the
+        pending-password unlock retry a failed save.  An explicitly unchecked
+        "remember" box must never be overridden by the window.
+        """
+        checkbox = getattr(getattr(self, "wizard", None), "remember", None)
+        try:
+            return bool(checkbox is not None and checkbox.isChecked())
+        except Exception:
+            return False
+
+    def manual_unlock_done(self, data, error, password):
+        self.action_done(data, error)
+        if not error:
+            self.save_manual_credential(password)
+
+    def save_manual_credential(self, password):
+        """Best-effort save of a password the user just entered manually."""
+        task_id = (self.profile or {}).get("task_id")
+        if not task_id or not password:
+            return
+        self.keyring_save_job = secret_job(task_id, self.credential_saved, password)
+
+    def credential_saved(self, value, error):
+        if value:
+            self.show_keyring_notice("已保存到系统钥匙环，下次登录将自动解锁。")
+        elif error:
+            self.show_keyring_notice(
+                "本次可连接；密码未能保存到系统钥匙环，下次登录可能需要重新输入。"
+            )
+
+    def show_keyring_notice(self, text):
+        self.keyring_notice.setText(text)
+        self.keyring_notice.show()
+
+    def clear_keyring_notice(self):
+        self.keyring_notice.clear()
+        self.keyring_notice.hide()
 
     def request_page(self, path, generation, offset, *, append=False):
         self.directory_queries += 1

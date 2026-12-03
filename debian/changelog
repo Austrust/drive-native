@@ -1,3 +1,93 @@
+drive-native (0.1.0~dev20261203.3) unstable; urgency=medium
+
+  * Packaging-format neutrality: the program source and the shared installation
+    tree are identical for the .deb and the .rpm; only package metadata and
+    dependency syntax differ. Both formats now expose the optional file-manager
+    integrations as separate packages built from the same
+    scripts/stage-linux.sh tree.
+  * The .deb main package no longer depends on python3-gi or
+    nemo-python | python3-nautilus and no longer recommends gnome-keyring. The
+    Nemo/Nautilus Python extensions move to the new optional binary packages
+    drive-native-nemo and drive-native-nautilus, which carry the matching
+    nemo-python / python3-nautilus and python3-gi dependencies. Installing the
+    main package therefore no longer installs a file manager, its Python
+    bindings or gnome-keyring. This mirrors the RPM subpackage model.
+  * Shared source comments no longer reference a specific package format (GUI
+    autostart wrapper, Dolphin test harness, staging script); packaging
+    behaviour lives only in debian/ and packaging/rpm/.
+  * No program behaviour, schema or IPC change.
+
+ -- Drive Native contributors <noreply@example.invalid>  Thu, 03 Dec 2026 20:10:00 +0800
+
+drive-native (0.1.0~dev20261203.2) unstable; urgency=medium
+
+  * Fix the file-manager status icons: the hicolor emblems and the application
+    icon are renamed from drive-native-* to drivenative-*, and the shared
+    Nemo/Nautilus provider and the Dolphin overlay plug-in emit the new names.
+    Qt's icon lookup applies the Icon Theme Specification dash fallback inside
+    a real KDE session, so "drive-native-local" resolved to Breeze's generic
+    "drive" (hard-disk) icon: Dolphin showed the wrong badge and the
+    application menu showed the hard-disk icon instead of the Drive Native
+    icon. The project-unique prefix makes the fallback unambiguous; the
+    provider tests and the Dolphin plug-in suite now guard against the old
+    collision-prone names. No schema/IPC change.
+
+ -- Drive Native contributors <noreply@example.invalid>  Thu, 03 Dec 2026 19:30:00 +0800
+
+drive-native (0.1.0~dev20261203.1) unstable; urgency=medium
+
+  * Fedora 45 / KDE fix batch. The source tree carries the desktop fixes; the
+    RPM packaging is restructured for Fedora while the .deb layout is
+    unchanged.
+    - KDE credential unlock: the GUI now prefers KWallet (org.kde.kwalletd6,
+      with a kwalletd5 fallback) when available and falls back to Secret
+      Service otherwise, so a Plasma session whose wallet is PAM-unlocked no
+      longer asks for the NAS password after boot. Background unlock
+      (allow_unlock=False) never opens a dialog and reports a clear reason when
+      the wallet is still locked. Locked Secret Service entries are only
+      readable once that service is unlocked, so upgrading from a build that
+      stored credentials in gnome-keyring may require entering the NAS password
+      once (the old keyring is not PAM-unlocked under KDE, and the fallback read
+      is non-interactive); after that the new build stores the credential in
+      the preferred backend (KWallet on KDE) and later logins unlock
+      automatically.
+    - GUI autostart: a global "start at login" switch enables or disables the
+      systemd user units of all configured mounts and writes/removes
+      ~/.config/autostart/drive-native-tray.desktop. A new --tray mode starts
+      the GUI into the tray only and exits quietly when another instance is
+      already running.
+    - Fedora RPM packaging: the optional file-manager integrations become
+      subpackages drive-native-nemo (Nemo), drive-native-nautilus (Nautilus)
+      and drive-native-dolphin (KF6 overlay-icon plug-in). The main package
+      keeps the shared Python provider and the status emblem icons and only
+      Suggests the subpackages, so installing drive-native no longer pulls in
+      Nemo or Nautilus through dnf's default weak-dependency resolution, and
+      the Nemo/Nautilus extension files are no longer part of the main
+      payload. Existing installs are unaffected because dnf never removes
+      packages that stop being recommended; machines where the previous RPM
+      pulled Nemo in can be cleaned with `dnf remove nemo nemo-python`.
+    - RPM dependencies: drop the nemo-python, nautilus-python, gnome-keyring
+      and python3-gobject recommendations from the main package. gnome-keyring
+      is not PAM-unlocked under KDE and was the wrong default keyring there;
+      python3-gobject now belongs to the two Python extension subpackages only.
+      The Noto CJK font recommendation is unchanged.
+  * New drive-native-dolphin RPM subpackage installs the KF6 overlay-icon
+    plug-in at /usr/lib64/qt6/plugins/kf6/overlayicon/libdrive_native_dolphin.so
+    (Requires kf6-kio-core-libs, Supplements dolphin). scripts/stage-linux.sh gains an
+    optional Dolphin plug-in staging step (third argument or
+    DRIVE_NATIVE_DOLPHIN_PLUGIN; DRIVE_NATIVE_REQUIRE_DOLPHIN=1 makes it
+    mandatory for the RPM build, while the .deb staging path skips it).
+  * The .deb remains a single package and is NOT split in this batch:
+    debian/control still hard-depends on nemo-python | python3-nautilus and
+    still recommends gnome-keyring, so installing the .deb can still pull a
+    file manager. Moving the .deb to the same split-package model is follow-up
+    work; this batch only fixes the Fedora RPM behavior.
+  * Version 0.1.0~dev20261203.1; schema 29 and IPC 21 are unchanged and this
+    batch has no migration. The RPM remains unsigned and is not a distro
+    package; see docs/RPM_INTEGRATION.md for its verified scope.
+
+ -- Drive Native contributors <noreply@example.invalid>  Thu, 03 Dec 2026 17:00:00 +0800
+
 drive-native (0.1.0~dev20261118.1) unstable; urgency=medium
 
   * Packaging-only development build: add experimental RPM packaging on top of

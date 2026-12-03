@@ -19,9 +19,31 @@ install -Dm755 "$build/gio/libdrive-native-probe.so" "$stage$gio_dir/libdrive-na
 install -Dm644 desktop/nemo/drive_native_nemo.py "$stage/usr/share/nemo-python/extensions/drive_native_nemo.py"
 install -Dm644 desktop/nautilus/drive_native_nautilus.py "$stage/usr/share/nautilus-python/extensions/drive_native_nautilus.py"
 install -Dm644 desktop/filemanager/drive_native_provider.py "$stage/usr/share/drive-native/filemanager/drive_native_provider.py"
+
+# Optional KF6 Dolphin overlay-icon plug-in. It can only be built on a host
+# with a KF6 toolchain (desktop/dolphin, scripts/build-dolphin-plugin.sh) or
+# supplied prebuilt, so it is staged only when its path is supplied: third
+# positional argument, DRIVE_NATIVE_DOLPHIN_PLUGIN, or the conventional build
+# output <build>/dolphin/libdrive_native_dolphin.so. Packaging flows that require
+# the plug-in can set DRIVE_NATIVE_REQUIRE_DOLPHIN=1 to fail loudly; others
+# stage the same tree without it.
+dolphin_plugin=${3:-${DRIVE_NATIVE_DOLPHIN_PLUGIN:-}}
+if [ -z "$dolphin_plugin" ] && [ -f "$build/dolphin/libdrive_native_dolphin.so" ]; then
+    dolphin_plugin=$build/dolphin/libdrive_native_dolphin.so
+fi
+if [ -n "$dolphin_plugin" ]; then
+    case "$dolphin_plugin" in /*) ;; *) echo "Dolphin plug-in path must be absolute: $dolphin_plugin" >&2; exit 2;; esac
+    test -f "$dolphin_plugin" || { echo "Dolphin plug-in not found: $dolphin_plugin" >&2; exit 1; }
+    install -Dm755 "$dolphin_plugin" "$stage/usr/lib64/qt6/plugins/kf6/overlayicon/libdrive_native_dolphin.so"
+elif [ "${DRIVE_NATIVE_REQUIRE_DOLPHIN:-0}" = 1 ]; then
+    echo "DRIVE_NATIVE_REQUIRE_DOLPHIN=1 but no Dolphin overlay plug-in was supplied" >&2
+    echo "Pass it as the third argument or set DRIVE_NATIVE_DOLPHIN_PLUGIN=/absolute/path/libdrive_native_dolphin.so" >&2
+    exit 1
+fi
+
 install -d "$stage/usr/share/icons/hicolor/scalable/emblems"
 install -m644 desktop/nemo/icons/*.svg "$stage/usr/share/icons/hicolor/scalable/emblems/"
-install -Dm644 desktop/nemo/icons/drive-native-sync.svg "$stage/usr/share/icons/hicolor/scalable/apps/drive-native.svg"
+install -Dm644 desktop/nemo/icons/drivenative-sync.svg "$stage/usr/share/icons/hicolor/scalable/apps/drivenative.svg"
 install -Dm644 desktop/drive-native.desktop "$stage/usr/share/applications/drive-native.desktop"
 install -Dm644 desktop/drive-native.service "$stage/usr/lib/systemd/user/drive-native.service"
 install -Dm644 desktop/drive-native-unlock.service "$stage/usr/lib/systemd/user/drive-native-unlock.service"

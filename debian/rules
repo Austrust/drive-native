@@ -2,6 +2,9 @@
 export DH_VERBOSE = 1
 export PYTHONDONTWRITEBYTECODE = 1
 
+STAGE := $(CURDIR)/debian/.stage
+MAIN := $(CURDIR)/debian/drive-native
+
 %:
 	dh $@
 
@@ -18,8 +21,23 @@ ifeq (,$(filter nocheck,$(DEB_BUILD_OPTIONS)))
 	bash scripts/test-gui.sh
 endif
 
+# One format-neutral installation tree (scripts/stage-linux.sh) feeds every
+# package format. Deb installation layout = main package + optional
+# file-manager integration packages, exactly like the RPM subpackages; only the
+# packaging metadata and dependency syntax differ between .deb and .rpm.
 override_dh_auto_install:
-	bash scripts/stage-linux.sh "$(CURDIR)/build" "$(CURDIR)/debian/drive-native"
+	bash scripts/stage-linux.sh "$(CURDIR)/build" "$(STAGE)"
+	mkdir -p "$(MAIN)"
+	cp -a "$(STAGE)/." "$(MAIN)/"
+	install -d "$(CURDIR)/debian/drive-native-nemo/usr/share/nemo-python/extensions"
+	mv "$(MAIN)/usr/share/nemo-python/extensions/drive_native_nemo.py" \
+		"$(CURDIR)/debian/drive-native-nemo/usr/share/nemo-python/extensions/"
+	-rmdir "$(MAIN)/usr/share/nemo-python/extensions" "$(MAIN)/usr/share/nemo-python"
+	install -d "$(CURDIR)/debian/drive-native-nautilus/usr/share/nautilus-python/extensions"
+	mv "$(MAIN)/usr/share/nautilus-python/extensions/drive_native_nautilus.py" \
+		"$(CURDIR)/debian/drive-native-nautilus/usr/share/nautilus-python/extensions/"
+	-rmdir "$(MAIN)/usr/share/nautilus-python/extensions" "$(MAIN)/usr/share/nautilus-python"
+	rm -rf "$(STAGE)"
 
 override_dh_installsystemduser:
 	# The GUI will enable the user unit only after explicit account setup.
@@ -40,7 +58,7 @@ override_dh_compress:
 
 override_dh_auto_clean:
 	# Build artifacts live only in the disposable build checkout.
-	rm -rf build
+	rm -rf build debian/.stage
 
 override_dh_clean:
 	# This tracked upstream manifest is provenance, not an editor backup.
