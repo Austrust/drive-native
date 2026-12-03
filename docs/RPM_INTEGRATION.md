@@ -351,7 +351,21 @@ sudo dnf remove drive-native-nemo      # 或只卸载某个可选子包
 
 > 本表只记录构建机上的打包结果；不代表安装/桌面/NAS 验收。发布构建会从最终 release commit 重新执行 `scripts/build-rpm.sh`，实际 `RPM_SHA256`、NEVRA 与体积以发布资产 `SHA256SUMS` / `VALIDATION.json` 为准。
 
-### 8.2 本版 0.1.0~dev20261203.2（4 包拆分）
+### 8.2 当前版本 0.1.0~dev20261203.3（格式中立安装树，Ubuntu rpmbuild）
+
+本版按"源码/安装树与包格式无关"重构（见 [PACKAGING.md](PACKAGING.md)），RPM 与 deb 由同一份提交、同一套 staging 树构建；RPM 侧包拆分不变，新增 Nemo/Nautilus 子包的 `Supplements` 反向弱依赖。构建记录：
+
+| 项目 | 值 |
+|---|---|
+| 构建机 | `workstation202611`（Ubuntu 24.04，rpm 4.18.2；本轮按用户要求不使用 Fedora KDE 主机做容器构建） |
+| 源码身份 | `e60bbf9f28dde4e5bab69734b0e4f0ac9dc37ebe`（构建前按文件哈希核对 3225 个文件），`BUILD_VERSION=0.1.0~dev20261203.3` |
+| `rpmbuild -bb` | **PASS**：`%install`/`%check` 全绿、无 unpackaged files；4 包产出（主包 49,069,773 B / `d89f1be4…`；dolphin 71,249 B / `92e0c065…`；nautilus 12,537 B / `ca381b18…`；nemo 12,517 B / `301559d0…`） |
+| 主包依赖 | `Requires` 无 `nemo-python`/`nautilus-python`/`python3-gobject`/`gnome-keyring`/`libQt*`/`libKF6*`；`Recommends` 仅 Noto CJK；`Suggests` = 3 个子包 |
+| 子包 | nemo/nautilus：扩展文件 + `Supplements: nemo`/`nautilus` + 对应 Python 依赖；dolphin：KF6 插件 + `Supplements: dolphin` |
+| 包内身份 | `SOURCE_COMMIT=e60bbf9…`、`BUILD_VERSION=0.1.0~dev20261203.3`；图标为 6 个 `drivenative-*` emblem + `drivenative.svg`，旧名 0 个 |
+| 限制 | 本轮未在 Fedora 容器做 dnf 安装冒烟（未使用用户的 KDE 主机）；rpm 4.18 与上一轮 Fedora 40 rpm 4.19 的 spec 解析均已验证，本版 spec 变更仅为注释/版本/Supplements。程序运行时代码未改动，上一轮 `.2` 的 Fedora 容器安装冒烟、F45 插件加载与真实主机验收结论继续适用 |
+
+### 8.2.1 上一轮 0.1.0~dev20261203.2（Fedora 容器正式构建，历史记录）
 
 本版验证由本批构建流水线在远端执行（Ubuntu staging + Fedora 容器内 `rpmbuild`/`dnf` 冒烟）。
 
