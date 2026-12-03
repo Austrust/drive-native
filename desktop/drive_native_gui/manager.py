@@ -3,7 +3,7 @@ import json
 import time
 import uuid
 from pathlib import Path
-from PySide6.QtCore import Qt, QTimer, Signal
+from PySide6.QtCore import QObject, Qt, QTimer, Signal, QProcess
 from PySide6.QtGui import QDesktopServices, QKeySequence, QShortcut
 from PySide6.QtCore import QUrl
 from PySide6.QtWidgets import (
@@ -15,6 +15,7 @@ from .config import profile_records, config_path, load_gui_settings, save_gui_se
 from .bus import ClientBus
 from .lifecycle import ServiceLauncher
 from .config import service_unit
+from . import autostart
 from .initialization import progress_text
 from .shutdown import STOP_DEADLINE_SECONDS, blocking_reason_text, shutdown_text, ShutdownWatcher
 from .theme import apply_window_theme
@@ -34,6 +35,221 @@ TRANSFER_HIDDEN_POLL_MS = 5000
 TRANSFER_MIN_INTERVAL = 1.0
 STATUS_SIGNAL_INTERVAL = 1.0
 TRANSFER_LIMIT = 128
+# 自启状态查询/开关命令的单步超时；systemctl --user 在正常桌面上是毫秒级。
+AUTOSTART_QUERY_TIMEOUT_MS = 5000
+AUTOSTART_ACTION_TIMEOUT_MS = 15000
+
+
+class LoginAutostart(QObject):
+    """登录自启的异步控制器：QProcess 逐条执行 systemctl，界面线程不等待。
+
+    纯逻辑（命令构造、状态聚合、XDG 文件读写）在 autostart.py 中，由宿主机
+    python3 单元测试覆盖；这里只负责 QProcess 时序、超时与最后一击生效（用户
+    快速连点时以最后一次意图为准）。
+    """
+
+    state_ready = Signal(object)
+    apply_finished = Signal(object)
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.timer = QTimer(self)
+        self.timer.setSingleShot(True)
+        self.timer.timeout.connect(self._timed_out)
+        self.mode = "idle"  # idle | query | apply
+        self.units = []
+        self.queue = []
+        self.probes = []
+        self.errors = []
+        self.wanted = False
+        self.current = None
+        self.process = None
+        self.pending_result = None
+        self.needs_refresh = False
+
+    # ---- 对外接口 -----------------------------------------------------------
+
+    def refresh(self, units):
+        units = list(units)
+        if self.mode == "apply":
+            self.units = units
+            self.needs_refresh = True
+            return
+        if self.mode == "query" and units == self.units:
+            return
+        self.units = units
+        self._start_query()
+
+    def set_enabled(self, enabled, units):
+        self.units = list(units)
+        self.wanted = bool(enabled)
+        self._abandon()
+        self.mode = "apply"
+        self.errors = []
+        self.pending_result = None
+        self.needs_refresh = False
+        commands = []
+        for unit in self.units:
+            argv = autostart.enable_argv(unit) if self.wanted else autostart.disable_argv(unit)
+            commands.append((argv, unit))
+        self.queue = commands
+        self._next()
+
+    # ---- 内部状态机 ---------------------------------------------------------
+
+    def _start_query(self):
+        self._abandon()
+        self.mode = "query"
+        self.probes = []
+        self.queue = [(autostart.query_argv(unit), unit) for unit in self.units]
+        self._next()
+
+    def stop(self):
+        """停止在途的 systemctl 查询/开关（窗口退出或界面销毁时调用）。"""
+        self._abandon()
+        self.mode = "idle"
+        self.pending_result = None
+        self.needs_refresh = False
+
+    def _abandon(self):
+        self.timer.stop()
+        self.queue = []
+        self.current = None
+        process, self.process = self.process, None
+        if process is not None:
+            try:
+                if process.state() != QProcess.NotRunning:
+                    process.kill()
+            except RuntimeError:
+                pass
+
+    def _next(self):
+        if self.queue:
+            argv, unit = self.queue.pop(0)
+            self._start(argv, unit)
+            return
+        if self.mode == "query":
+            self.mode = "idle"
+            state = autostart.build_state(
+                self.units, self.probes, autostart.tray_installed()
+            )
+            self.state_ready.emit(state)
+            result, self.pending_result = self.pending_result, None
+            if result is not None:
+                self.apply_finished.emit(result)
+            if self.needs_refresh:
+                self.needs_refresh = False
+                self._start_query()
+            return
+        if self.mode == "apply":
+            try:
+                if self.wanted:
+                    autostart.write_desktop_entry()
+                else:
+                    autostart.remove_desktop_entry()
+                tray_ok = True
+            except (OSError, ValueError) as error:
+                self.errors.append(f"托盘自启文件操作失败：{error}")
+                tray_ok = False
+            self.pending_result = autostart.AutostartResult(
+                self.wanted, tuple(self.errors), tuple(self.units), tray_ok
+            )
+            self.mode = "query"
+            self.probes = []
+            self.queue = [(autostart.query_argv(unit), unit) for unit in self.units]
+            self._next()
+
+    def _start(self, argv, unit):
+        self.current = {"argv": list(argv), "unit": unit}
+        process = QProcess(self)
+        process.finished.connect(
+            lambda code, status, child=process: self._finished(child, code, status)
+        )
+        process.errorOccurred.connect(
+            lambda error, child=process: self._error(child, error)
+        )
+        self.process = process
+        timeout = (
+            AUTOSTART_QUERY_TIMEOUT_MS if self.mode == "query" else AUTOSTART_ACTION_TIMEOUT_MS
+        )
+        self.timer.start(timeout)
+        process.start(argv[0], argv[1:])
+
+    def _finished(self, process, code, status):
+        stale = process is not self.process
+        try:
+            stdout = bytes(process.readAllStandardOutput()).decode("utf-8", "replace")
+            stderr = bytes(process.readAllStandardError()).decode("utf-8", "replace")
+        except RuntimeError:
+            return  # 窗口已销毁，底层 QProcess 不再可访问
+        try:
+            process.deleteLater()
+        except RuntimeError:
+            return
+        if stale:
+            return
+        self.process = None
+        self.timer.stop()
+        current, self.current = self.current, None
+        if current is None:
+            return
+        argv = current["argv"]
+        if status == QProcess.NormalExit:
+            result = autostart.CommandResult(tuple(argv), code, stdout, stderr)
+        else:
+            result = autostart.CommandResult(tuple(argv), -1, stdout, stderr)
+        self._collect(current, result, code == 0 and status == QProcess.NormalExit)
+
+    def _error(self, process, error):
+        if process is not self.process:
+            return
+        if error != QProcess.FailedToStart:
+            return  # 崩溃/异常退出由 finished 统一处理
+        self.process = None
+        self.timer.stop()
+        try:
+            process.deleteLater()
+        except RuntimeError:
+            return
+        current, self.current = self.current, None
+        if current is None:
+            return
+        argv = current["argv"]
+        self._collect_failure(current, f"无法执行 {argv[0]}")
+
+    def _timed_out(self):
+        process, self.process = self.process, None
+        if process is None:
+            return
+        try:
+            process.kill()
+        except RuntimeError:
+            pass
+        current, self.current = self.current, None
+        if current is None:
+            return
+        self._collect_failure(current, "命令执行超时")
+
+    def _collect_failure(self, current, detail):
+        argv = current["argv"]
+        if self.mode == "query":
+            self.probes.append(
+                autostart.UnitProbe(current["unit"], "unknown", f"{' '.join(argv)} 失败：{detail}")
+            )
+        else:
+            self.errors.append(f"{' '.join(argv)} 失败：{detail}")
+        self._next()
+
+    def _collect(self, current, result, ok):
+        if self.mode == "query":
+            self.probes.append(autostart.probe_from_result(current["unit"], result))
+        elif not ok:
+            self.errors.append(
+                autostart.command_error_text(
+                    result.argv, result.stdout, result.stderr, result.returncode
+                )
+            )
+        self._next()
 
 
 def count(value):
@@ -203,8 +419,41 @@ class MountManager(QMainWindow):
         heading = QLabel("全局界面设置")
         heading.setStyleSheet("font-size: 25px; font-weight: 600; padding: 12px 0;")
         settings.addWidget(heading)
-        intro = QLabel("这里的设置只影响桌面通知和界面行为，不会改变任何挂载的连接、目录、缓存或远端数据；修改会立即保存。")
+        intro = QLabel("这里的设置只影响登录自启、桌面通知和界面行为，不会改变任何挂载的连接、目录、缓存或远端数据；通知等界面偏好修改会立即保存。")
         intro.setWordWrap(True); settings.addWidget(intro)
+
+        startup_box = QGroupBox("启动")
+        startup_layout = QVBoxLayout(startup_box)
+        self.login_autostart_check = QCheckBox(
+            "登录时自动启动 Drive Native（后台同步 + 托盘）"
+        )
+        self.login_autostart_check.setObjectName("loginAutostartCheck")
+        self.login_autostart_check.setAccessibleName("登录时自动启动 Drive Native")
+        # 三态：全部启用=选中，部分启用/状态未知=半选，未启用=未选中。
+        self.login_autostart_check.setTristate(True)
+        self.login_autostart_check.setCheckState(Qt.PartiallyChecked)
+        startup_layout.addWidget(self.login_autostart_check)
+        self.login_autostart_status = QLabel("正在读取登录自启状态…")
+        self.login_autostart_status.setObjectName("loginAutostartStatus")
+        self.login_autostart_status.setWordWrap(True)
+        startup_layout.addWidget(self.login_autostart_status)
+        startup_note = QLabel(
+            "启用后，登录系统时会自动启动已配置挂载的后台同步服务，并运行托盘图标，"
+            "无需先打开主窗口。关闭此项不会停止当前正在运行的同步；"
+            "自启状态以 systemd 用户单元和 ~/.config/autostart 为准，不写入界面设置文件。"
+        )
+        startup_note.setWordWrap(True)
+        startup_layout.addWidget(startup_note)
+        settings.addWidget(startup_box)
+        self.login_autostart = LoginAutostart(self)
+        self.login_autostart.state_ready.connect(self.render_login_autostart)
+        self.login_autostart.apply_finished.connect(self.render_login_autostart_result)
+        self.autostart_state = None
+        self.autostart_busy = False
+        self.login_autostart_check.clicked.connect(self.toggle_login_autostart)
+        instance = QApplication.instance()
+        if instance is not None:
+            instance.aboutToQuit.connect(self.login_autostart.stop)
 
         notifications_box = QGroupBox("桌面通知")
         notifications_layout = QVBoxLayout(notifications_box)
@@ -368,6 +617,12 @@ class MountManager(QMainWindow):
         if hasattr(self, "tray"): self.tray.refresh()
         if not records: self.message.setText("点击“添加挂载”，为第一个目录设置名称和本地位置。")
         else: self.message.setText(f"共 {len(records)} 个挂载。双击任务可登录、查看传输或处理错误。")
+        # 挂载集合变化会改变需要随登录启动的单元；设置页可见时刷新真实状态。
+        if (
+            hasattr(self, "login_autostart")
+            and self.stack.currentWidget() is self.settings_page
+        ):
+            self.refresh_login_autostart()
 
 
     def schedule_status(self, slot):
@@ -715,6 +970,9 @@ class MountManager(QMainWindow):
             self.activate_task(slot)
         else:
             self.stack.setCurrentWidget(self.all_page if kind == 'all' else self.settings_page)
+            if kind == 'settings':
+                # 打开设置页时异步读取真实自启状态（systemd + XDG 文件）。
+                self.refresh_login_autostart()
 
     def open_navigation_item(self, item, _column=0):
         # Enter on the navigation tree behaves like clicking the entry.
@@ -828,6 +1086,8 @@ class MountManager(QMainWindow):
     def show_settings(self):
         self.activate()
         self.navigation.setCurrentItem(self.nav_items[('settings', '')])
+        # setCurrentItem 在已选中时不会触发 navigate；显式刷新一次真实自启状态。
+        self.refresh_login_autostart()
 
     def add(self):
         name, ok = QInputDialog.getText(self, "添加挂载", "挂载名称（本地文件夹名称，可在配置时修改）")
@@ -1020,6 +1280,76 @@ class MountManager(QMainWindow):
             message = f"无法保存全局界面设置：{error}"
             self.settings_message.setText(message)
             self.message.setText(message)
+
+    # ---- 登录自启 -----------------------------------------------------------
+
+    def login_autostart_units(self):
+        """已配置挂载对应的用户单元：legacy 单挂载 + drive-native@<slot>。"""
+        try:
+            return [service_unit(slot) for slot in self.records]
+        except (ValueError, OSError):
+            return []
+
+    def refresh_login_autostart(self):
+        controller = getattr(self, "login_autostart", None)
+        if controller is None or self.autostart_busy:
+            # 开关操作进行中不插入查询，避免覆盖“正在启用/关闭”的状态文字。
+            return
+        self.login_autostart_status.setText("正在读取登录自启状态…")
+        controller.refresh(self.login_autostart_units())
+
+    def toggle_login_autostart(self, _checked=False):
+        controller = getattr(self, "login_autostart", None)
+        if controller is None or self.autostart_busy:
+            return
+        # 半选/未启用/未知时点击表示“开启”；只有全部启用时点击才表示“关闭”。
+        enabled = not (self.autostart_state is not None
+                       and self.autostart_state.kind == "all")
+        units = self.login_autostart_units()
+        self.autostart_busy = True
+        self.login_autostart_check.setEnabled(False)
+        self.login_autostart_check.setCheckState(Qt.Checked if enabled else Qt.Unchecked)
+        self.login_autostart_status.setText(
+            "正在启用登录自启…" if enabled else "正在关闭登录自启…"
+        )
+        self.settings_message.clear()
+        controller.set_enabled(enabled, units)
+
+    def render_login_autostart(self, state):
+        self.autostart_state = state
+        self.autostart_busy = False
+        self.login_autostart_check.setEnabled(True)
+        checked = {
+            "all": Qt.Checked,
+            "none": Qt.Unchecked,
+            "partial": Qt.PartiallyChecked,
+            "unknown": Qt.PartiallyChecked,
+        }.get(state.kind, Qt.PartiallyChecked)
+        self.login_autostart_check.setCheckState(checked)
+        self.login_autostart_status.setText(state.description())
+        tooltip = state.description()
+        if state.error:
+            tooltip += f"\n诊断：{state.error}"
+        self.login_autostart_check.setToolTip(tooltip)
+        self.login_autostart_status.setToolTip(tooltip)
+        self.login_autostart_check.setAccessibleDescription(state.description())
+
+    def render_login_autostart_result(self, result):
+        self.autostart_busy = False
+        self.login_autostart_check.setEnabled(True)
+        if result.errors:
+            shown = "；".join(result.errors[:3])
+            if len(result.errors) > 3:
+                shown += f"（另有 {len(result.errors) - 3} 项）"
+            message = f"登录自启设置未完全生效：{shown}"
+            self.settings_message.setText(message)
+            self.message.setText(message)
+            return
+        if result.enabled:
+            message = "已开启登录自启：后台同步服务与托盘将在登录后自动启动。"
+        else:
+            message = "已关闭登录自启：登录后不再自动启动后台同步或托盘；当前同步不受影响。"
+        self.settings_message.setText(message)
 
     def start_slot(self, slot=None):
         """Start one mount's service; history pages reuse this for "start and retry"."""

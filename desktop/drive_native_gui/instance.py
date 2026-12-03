@@ -45,7 +45,7 @@ class GuiInstance(QObject):
         pending, self.pending_activation = self.pending_activation, None
         if pending is not None: handler(*pending)
 
-    def claim_or_activate(self, task='', name=''):
+    def claim_or_activate(self, task='', name='', *, activate=True):
         validate_activation(task, name)
         if not self.bus.isConnected():
             # No session bus: keep a visible local window rather than hiding it.
@@ -57,6 +57,10 @@ class GuiInstance(QObject):
                 raise RuntimeError('无法注册界面激活入口')
             self.primary = True
             return True
+        if not activate:
+            # Tray/autostart instances must not steal focus from an existing GUI:
+            # another instance already owns the session, so exit quietly.
+            return False
         message = QDBusMessage.createMethodCall(self.name, PATH, '', 'Activate')
         message.setArguments([task, name])
         reply = self.bus.call(message, QDBus.Block, 3000)
