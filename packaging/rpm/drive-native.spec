@@ -24,10 +24,11 @@
 # staged tree (built by scripts/build-dolphin-plugin.sh on a KF6 host).
 #
 # The .deb and .rpm are independent build instances from the same source commit
-# and the same staging scripts: the main-package payload file sets match (the
-# .deb adds changelog.Debian.gz/copyright and still carries the Nemo/Nautilus
-# extensions in its single package), but native binaries and the PyInstaller
-# bundle are not guaranteed byte-identical (build-id/archive metadata differ).
+# and the same staging scripts: their main-package payload file sets match (the
+# .deb adds changelog.Debian.gz/copyright) and both expose the optional
+# file-manager integrations as separate packages; only the packaging metadata
+# differs. Native binaries and the PyInstaller bundle are not guaranteed
+# byte-identical (build-id/archive metadata differ).
 
 %global debug_package %{nil}
 
@@ -61,7 +62,7 @@
 %global __provides_exclude_from ^/usr/lib/drive-native/gui/.*$
 
 Name:           drive-native
-Version:        0.1.0~dev20261203.2
+Version:        0.1.0~dev20261203.3
 Release:        1
 Summary:        Native Synology Drive client for Linux
 License:        MIT
@@ -185,6 +186,7 @@ Summary:        Nemo status icons and context menu for Drive Native
 Requires:       drive-native = %{version}-%{release}
 Requires:       nemo-python
 Requires:       python3-gobject
+Supplements:    nemo
 
 %description -n drive-native-nemo
 Nemo Python extension showing Drive Native sync-status emblems and the
@@ -199,6 +201,7 @@ Summary:        Nautilus status icons for Drive Native
 Requires:       drive-native = %{version}-%{release}
 Requires:       nautilus-python
 Requires:       python3-gobject
+Supplements:    nautilus
 
 %description -n drive-native-nautilus
 Nautilus Python extension showing Drive Native sync-status emblems in the
@@ -334,8 +337,9 @@ test -f "%{buildroot}/usr/share/nautilus-python/extensions/drive_native_nautilus
 
 # The RPM build requires the Dolphin KF6 overlay plug-in: drive-native-dolphin
 # owns its path, so a staging tree without it cannot produce the subpackage.
-# (The .deb staging path does not build KF6 binaries, but this spec is only
-# used for the RPM.)
+# (Packaging flows that cannot build KF6 binaries may stage a tree without the
+# plug-in; this RPM build always supplies it because drive-native-dolphin owns
+# the path.)
 dolphin_plugin="%{buildroot}/usr/lib64/qt6/plugins/kf6/overlayicon/libdrive_native_dolphin.so"
 if [ ! -f "$dolphin_plugin" ]; then
     echo "ERROR: Dolphin KF6 overlay plug-in missing from the buildroot:" >&2
@@ -399,6 +403,21 @@ fi
 /usr/lib64/qt6/plugins/kf6/overlayicon/libdrive_native_dolphin.so
 
 %changelog
+* Thu Dec 03 2026 Drive Native contributors <noreply@example.invalid> - 0.1.0~dev20261203.3-1
+- Make the program source and the shared installation tree packaging-format
+  neutral: both the .deb and the .rpm are built from the same commit, the same
+  scripts/build-linux.sh + scripts/stage-linux.sh tree and the same program
+  files; only the packaging metadata (dependency syntax, package splits) is
+  format-specific. All package formats now expose the optional file-manager
+  integrations as separate packages. The .deb gains drive-native-nemo and
+  drive-native-nautilus optional binary packages (the main package no longer
+  hard-depends on nemo-python | python3-nautilus or recommends gnome-keyring),
+  matching the RPM subpackages; the RPM keeps drive-native-dolphin and adds
+  Supplements: nemo / nautilus as best-effort reverse weak dependencies.
+- Stop mentioning a specific package format in shared source comments
+  (GUI autostart entry, Dolphin test harness, staging script); packaging
+  behavior lives only in debian/ and packaging/rpm/.
+- No program-code behavior change, no schema/IPC change.
 * Thu Dec 03 2026 Drive Native contributors <noreply@example.invalid> - 0.1.0~dev20261203.2-1
 - Fix the file-manager status icons: rename the hicolor emblems and the
   application icon from drive-native-* to drivenative-* and use the same names

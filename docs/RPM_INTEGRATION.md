@@ -1,6 +1,6 @@
 # RPM 打包与 Fedora/RHEL 整合
 
-本文记录 `drive-native` 的 RPM 打包方式、目标发行版与实测基线、依赖映射、构建/安装流程及未验证范围。当前状态：**开发版打包实验（0.1.0~dev20261203.2）**，RPM 是新增交付格式，未经过 Fedora/RHEL 发行流程，**未签名**；本版已在真实 Fedora 45 KDE 主机完成覆盖安装、开机自启、零输入自动解锁与 Dolphin 图标验收（§8.3），但 RHEL、签名/仓库场景与长时间运行仍未验证。自本版起主包把可选的 Nemo/Nautilus/Dolphin 文件管理器集成拆成独立子包（主包只 `Suggests`），安装主包不会再通过 dnf 弱依赖拉入 Nemo；`.deb` 仍是单包、`debian/control` 仍硬依赖 `nemo-python | python3-nautilus`（见 §5.4，属后续工作）。唯一验收状态仍是 [DELIVERY_GATES](../DELIVERY_GATES.md)；.deb 与桌面验收记录见 [UBUNTU_INTEGRATION.md](UBUNTU_INTEGRATION.md)。
+本文记录 `drive-native` 的 RPM 打包方式、目标发行版与实测基线、依赖映射、构建/安装流程及未验证范围。当前状态：**开发版打包实验（0.1.0~dev20261203.3）**，RPM 是新增交付格式，未经过 Fedora/RHEL 发行流程，**未签名**；`.2` 已在真实 Fedora 45 KDE 主机完成覆盖安装、开机自启、零输入自动解锁与 Dolphin 图标验收（§8.3），但 RHEL、签名/仓库场景与长时间运行仍未验证。程序源码与安装树不区分包格式（见 [PACKAGING.md](PACKAGING.md)）：主包把可选的 Nemo/Nautilus/Dolphin 文件管理器集成拆成独立包（主包只 `Suggests`），安装主包不会通过 dnf 弱依赖拉入 Nemo；`.deb` 采用同一模型（`drive-native-nemo` / `drive-native-nautilus` 可选二进制包，见 §5.4）。唯一验收状态仍是 [DELIVERY_GATES](../DELIVERY_GATES.md)；.deb 与桌面验收记录见 [UBUNTU_INTEGRATION.md](UBUNTU_INTEGRATION.md)。
 
 ## 1. 目标发行版与实测基线
 
@@ -36,7 +36,7 @@ scripts/stage-linux.sh  <build> <stage>  安装树（/usr/lib/drive-native、/us
 
 好处是安装布局、文档内容（`stage-docs.py` 生成 `SOURCE_COMMIT`/`BUILD_VERSION`）、GIO 模块和 GUI bundle 只有一处定义，不会出现 deb 与 rpm 布局漂移。
 
-两者的关系是**同一输入、独立构建实例**：payload 文件集合一致（Debian 包另有 `changelog.Debian.gz`/`copyright`），但**.deb 与 .rpm 的原生二进制与 PyInstaller bundle 不保证逐字节相同**——两者由不同构建过程生成：原生二进制在打包时的 strip/build-id 处理后可能不同，PyInstaller 归档也会带时间戳/元数据，因此不保证逐字节相同；本发布的逐文件实测对照记录在 `VALIDATION.json` 的 `packaging_validation.rpm_deb_payload_diff`。编译输入自上一发布提交起无运行时改动，功能等价。本版起 RPM 侧还有一个**文件归属**差异：`.deb` 仍是单包（含 Nemo/Nautilus 扩展），`.rpm` 主包只保留共享 provider 与状态图标，可选的 Nemo/Nautilus/Dolphin 集成分别进入 `drive-native-nemo`、`drive-native-nautilus`、`drive-native-dolphin` 子包（详见 §4.4）。staging 树仍是一套（`stage-linux.sh` 始终写入 Nemo/Nautilus 扩展，Dolphin 插件按参数可选），由两个打包定义各自划分归属。
+两者的关系是**同一输入、独立构建实例**：程序源码、安装树与主包 payload 文件集合一致（Debian 包另有 `changelog.Debian.gz`/`copyright`），**.deb 与 .rpm 的原生二进制与 PyInstaller bundle 不保证逐字节相同**——两者由不同构建过程生成：原生二进制在打包时的 strip/build-id 处理后可能不同，PyInstaller 归档也会带时间戳/元数据；本发布的逐文件实测对照记录在 `VALIDATION.json` 的 `packaging_validation.rpm_deb_payload_diff`。**两种格式使用同一可选集成模型**：主包只保留共享 provider 与状态图标，Nemo/Nautilus/Dolphin 集成分别进入各自的可选包（RPM 子包 / deb 二进制包，详见 §4.4 与 [PACKAGING.md](PACKAGING.md)）；差别只在包管理器元数据与目标发行版工具链（Ubuntu 24.04 为 KF5，暂不构建 Dolphin 插件 deb 包）。staging 树仍是一套（`stage-linux.sh` 始终写入 Nemo/Nautilus 扩展，Dolphin 插件按参数可选）。
 
 `packaging/rpm/drive-native.spec` 是"预 staging 模式"：
 
@@ -141,7 +141,7 @@ spec 固定 `%global _binary_payload w19.xzdio`，不继承构建机的 rpm 宏�
 | `/usr/lib/systemd/user/{drive-native,drive-native-unlock,drive-native@,drive-native-unlock@}.service` | 用户单元（**只安装，不启用**） | 主包 |
 | `/usr/share/doc/drive-native/` | `LICENSE`、`sproto-LICENSE`、构建提交/版本、文档、`gui-dependencies.txt`、`gui-requirements.lock` | 主包 |
 
-上一版单包构建的 `rpm -qlp` 条目数实测 692，大于 staging 文件数 322：其中 373 条是 `%files` 的实际载荷（322 个文件 + GUI 目录递归带来的子目录条目），另 319 条是 rpmbuild 按 RPM 常规行为为包内 ELF 生成的 `/usr/lib/.build-id` 链接。本版拆分子包后条目分散到 4 个包；`.deb` 仍是单包，仍包含 Nemo/Nautilus 扩展。
+上一版单包构建的 `rpm -qlp` 条目数实测 692，大于 staging 文件数 322：其中 373 条是 `%files` 的实际载荷（322 个文件 + GUI 目录递归带来的子目录条目），另 319 条是 rpmbuild 按 RPM 常规行为为包内 ELF 生成的 `/usr/lib/.build-id` 链接。本版拆分子包后条目分散到 4 个包；`.deb` 采用同一拆分模型（主包 + `drive-native-nemo` / `drive-native-nautilus`），主包不再包含这些扩展文件。
 
 ### 4.1 GIO 模块重定位与缓存
 
@@ -165,9 +165,9 @@ spec 固定 `%global _binary_payload w19.xzdio`，不继承构建机的 rpm 宏�
 - `%install` 对 3 个原生二进制、gio 模块以及（存在时）Dolphin 插件执行 `strip --strip-unneeded`；
 - PyInstaller bundle（含私有 Qt/Python 库）**完全不改**，避免破坏 PyInstaller 运行时与 deb 的产物体积/行为对齐。
 
-### 4.4 RPM 子包与文件归属
+### 4.4 包与文件归属（RPM 与 deb 同一模型）
 
-本版起 RPM 拆成主包 + 3 个可选子包（`.deb` 仍是单包并包含 Nemo/Nautilus 扩展；staging 树内容不变，只是 RPM 把文件划归不同包）：
+RPM 拆成主包 + 3 个可选子包；deb 拆成主包 + 2 个可选二进制包（Ubuntu 24.04 为 KF5，Dolphin 插件需要 KF6，故该发行版 deb 暂不含 Dolphin 包）。staging 树内容不变，各打包定义只是把同一批文件划归不同包：
 
 | 包 | 文件 | 依赖 |
 |---|---|---|
@@ -265,14 +265,16 @@ gnome-keyring 变化：KDE Plasma 由 `plasmakwallet-pam` 在登录时自动解�
 | `libxcb-render-util0` | `xcb-util-renderutil` |
 | `libxcb-xinerama0` / `libxcb-shape0` | `libxcb`（扩展在同一包内） |
 | `dbus-user-session` | 不映射；Fedora/RHEL 默认提供会话总线 |
-| `nemo-python \| python3-nautilus` | 拆为可选子包 `drive-native-nemo`（`Requires: nemo-python`）/ `drive-native-nautilus`（`Requires: nautilus-python`）；主包仅 `Suggests` |
+| `nemo-python \| python3-nautilus` | 主包不再依赖；可选包 `drive-native-nemo` / `drive-native-nautilus` 分别依赖 `nemo-python` / `nautilus-python`（deb 为 `python3-nautilus`），主包仅 `Suggests` |
 | `gnome-keyring`（deb `Recommends`） | 不再映射：主包不推荐钥匙串包；KDE 走 KWallet，其他桌面走 Secret Service |
 | `fonts-noto-cjk` | `Recommends: google-noto-sans-cjk-fonts` |
 | `${shlibs:Depends}` | 由 RPM 自动 soname capability 生成（GUI bundle 除外） |
 
-### 5.4 .deb 的同类解耦属于后续工作
+### 5.4 两种格式统一的解耦模型
 
-本批只改 Fedora RPM。`.deb` 仍是单二进制包：`debian/` 当前没有 `.install` 文件（直接安装 staging 整棵树），`debian/control` 仍为 `Depends: ..., python3-gi, nemo-python | python3-nautilus` 且 `Recommends: gnome-keyring`，因此**安装 .deb 仍可能拉入 Nemo 与 gnome-keyring**。把 `.deb` 也改成多二进制包需要新增 `debian/control` 的多个 `Package:` 段、拆分安装规则（例如新增 `*.install`）并由 `dpkg-buildpackage` 重建验证，属后续工作（记录在批次修复报告的未决项）。本文档只描述 RPM 行为。
+`.deb` 与 `.rpm` 使用同一模型：主包只装程序本身，不依赖、不推荐任何文件管理器或其 Python 绑定；Nemo/Nautilus 集成进入可选包 `drive-native-nemo` / `drive-native-nautilus`，主包只 `Suggests`。因此安装主包（无论 deb 还是 rpm）都不会拉入 Nemo、Nautilus 或 gnome-keyring。
+
+差异仅在目标发行版工具链：Ubuntu 24.04 是 KF5 桌面，而本项目的 Dolphin 叠加图标插件基于 KF6，因此该发行版构建的 `.deb` 不提供 `drive-native-dolphin`（在 KF6 发行版上构建 deb 时可同样提供，插件源码相同）。deb 的拆分在 `debian/rules` 的 `override_dh_auto_install` 中完成，与 RPM 的 `%files` 划分保持一一对应。
 
 ## 6. 安装、升级与卸载
 
@@ -327,9 +329,9 @@ sudo dnf remove drive-native-nemo      # 或只卸载某个可选子包
 - **可选子包依赖目标发行版仓库**：`drive-native-nemo` 需要 `nemo-python`，`drive-native-nautilus` 需要 `nautilus-python`，`drive-native-dolphin` 需要 `kf6-kio-core-libs`。`nemo-python` 由 Fedora updates 仓库提供（fedora:45 实测可解析 `nemo-python-6.8.0-3.fc45`），但不同 Fedora/RHEL 版本是否提供需以目标仓库为准；RHEL 10 需 EPEL/第三方源。用户系统若已安装 Nemo 及其 Python 绑定则可正常安装该子包。`nautilus-python` 由 Fedora/EPEL 提供（RHEL 10 为 EPEL）。不具备这些包时**只有对应子包不可用**，主包与 CLI/FUSE 功能不受影响（`Suggests` 缺失会被 dnf 忽略）。
 - **Dolphin 插件是 KF6 编译产物**：插件在 Fedora 40 容器（glibc 2.39 基线，KF6 6.x）内构建，通过 KF6/Qt6 的稳定 ABI 与 soname 依赖在更新发行版上加载；若目标系统的 KF6 主版本与构建环境差异过大，插件可能加载失败——此时只有 `drive-native-dolphin` 子包受影响，主程序与 Nemo/Nautilus 子包不受影响。Dolphin 中的实际图标显示仍需真实桌面人工验收。
 - **`Suggests` 是 hint**：命令行 dnf 不会自动安装，GUI 软件中心可能将其显示为"推荐附加组件"；用户可用 `dnf install drive-native-<desktop>` 显式安装。
-- **`.deb` 未做同类拆分**（§5.4）：安装 `.deb` 仍可能拉入 Nemo 与 gnome-keyring，本批只修 RPM 行为。
+- **Ubuntu 24.04 的 `.deb` 不含 `drive-native-dolphin`**（该发行版是 KF5 桌面，插件需要 KF6；主包与 Nemo/Nautilus 集成不受影响）。
 - **升级后首次启动可能仍需手动输入一次 NAS 密码**：旧版把凭据放在 `gnome-keyring`，KDE 下该钥匙环不会随登录 PAM 自动解锁，且回退读取是非交互的（锁定的旧条目读不到）；新版在 GUI 中首次成功输入后改用 KWallet（KDE）/Secret Service，之后重启应自动解锁。这是迁移边界，不是每次开机都需要输入。
-- **从上一版单包到本版 4 包的 `dnf upgrade` 升级路径**：已在真实主机做过 `.1` → `.2` 覆盖安装（同在本批内），但更早的 `0.1.0~dev20261118.1` 单包 → 4 包的跨版本升级仍未演练。升级时 Nemo/Nautilus 扩展文件会从主包移入子包，`dnf` 不会自动卸载旧版曾作为 `Recommends` 拉入的 `nemo-python`/`gnome-keyring`（见 §6 的清理命令）；正式主机升级验收仍需在真实 Fedora 上执行。
+- **升级路径**：已在真实主机做过 `.1` → `.2` 覆盖安装（同在本批内）。从更早的 `0.1.0~dev20261118.1` 单包升级时，Nemo/Nautilus 扩展文件会从主包移入可选包，`dnf`/`apt` 不会自动卸载旧版曾作为弱依赖拉入的 `nemo-python`/`gnome-keyring`（见 §6 的清理命令）。
 
 ## 8. 远端构建验证记录
 

@@ -20,12 +20,13 @@ install -Dm644 desktop/nemo/drive_native_nemo.py "$stage/usr/share/nemo-python/e
 install -Dm644 desktop/nautilus/drive_native_nautilus.py "$stage/usr/share/nautilus-python/extensions/drive_native_nautilus.py"
 install -Dm644 desktop/filemanager/drive_native_provider.py "$stage/usr/share/drive-native/filemanager/drive_native_provider.py"
 
-# Optional KF6 Dolphin overlay-icon plug-in. It can only be built on a host with
-# KF6 (desktop/dolphin, scripts/build-dolphin-plugin.sh), never by the Ubuntu
-# .deb build, so it is staged only when its path is supplied: third positional
-# argument, DRIVE_NATIVE_DOLPHIN_PLUGIN, or the conventional build output
-# <build>/dolphin/libdrive_native_dolphin.so. The RPM build requires the file
-# (set DRIVE_NATIVE_REQUIRE_DOLPHIN=1); the .deb staging path skips it.
+# Optional KF6 Dolphin overlay-icon plug-in. It can only be built on a host
+# with a KF6 toolchain (desktop/dolphin, scripts/build-dolphin-plugin.sh) or
+# supplied prebuilt, so it is staged only when its path is supplied: third
+# positional argument, DRIVE_NATIVE_DOLPHIN_PLUGIN, or the conventional build
+# output <build>/dolphin/libdrive_native_dolphin.so. Packaging flows that require
+# the plug-in can set DRIVE_NATIVE_REQUIRE_DOLPHIN=1 to fail loudly; others
+# stage the same tree without it.
 dolphin_plugin=${3:-${DRIVE_NATIVE_DOLPHIN_PLUGIN:-}}
 if [ -z "$dolphin_plugin" ] && [ -f "$build/dolphin/libdrive_native_dolphin.so" ]; then
     dolphin_plugin=$build/dolphin/libdrive_native_dolphin.so

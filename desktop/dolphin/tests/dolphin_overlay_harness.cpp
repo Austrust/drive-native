@@ -4,7 +4,7 @@
  *
  * Standalone verification harness for the Drive Native Dolphin overlay plugin.
  *
- * It is NOT installed and NOT shipped in the RPM.  It exists so the plugin can
+ * It is NOT installed and NOT shipped in any package.  It exists so the plugin can
  * be verified without launching Dolphin:
  *
  *   - QPluginLoader can load the shared object, the embedded metadata IID is

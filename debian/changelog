@@ -1,3 +1,24 @@
+drive-native (0.1.0~dev20261203.3) unstable; urgency=medium
+
+  * Packaging-format neutrality: the program source and the shared installation
+    tree are identical for the .deb and the .rpm; only package metadata and
+    dependency syntax differ. Both formats now expose the optional file-manager
+    integrations as separate packages built from the same
+    scripts/stage-linux.sh tree.
+  * The .deb main package no longer depends on python3-gi or
+    nemo-python | python3-nautilus and no longer recommends gnome-keyring. The
+    Nemo/Nautilus Python extensions move to the new optional binary packages
+    drive-native-nemo and drive-native-nautilus, which carry the matching
+    nemo-python / python3-nautilus and python3-gi dependencies. Installing the
+    main package therefore no longer installs a file manager, its Python
+    bindings or gnome-keyring. This mirrors the RPM subpackage model.
+  * Shared source comments no longer reference a specific package format (GUI
+    autostart wrapper, Dolphin test harness, staging script); packaging
+    behaviour lives only in debian/ and packaging/rpm/.
+  * No program behaviour, schema or IPC change.
+
+ -- Drive Native contributors <noreply@example.invalid>  Thu, 03 Dec 2026 20:10:00 +0800
+
 drive-native (0.1.0~dev20261203.2) unstable; urgency=medium
 
   * Fix the file-manager status icons: the hicolor emblems and the application

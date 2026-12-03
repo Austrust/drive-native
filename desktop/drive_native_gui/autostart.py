@@ -25,7 +25,7 @@ from pathlib import Path
 
 APPLICATION_NAME = "Drive Native"
 AUTOSTART_FILENAME = "drive-native-tray.desktop"
-# 打包安装后的固定入口；rpm/deb 的 /usr/bin/drive-native 会透传参数给 GUI。
+# 打包安装后的固定入口；发行版打包会安装 /usr/bin/drive-native 并透传参数给 GUI。
 SYSTEM_LAUNCHER = Path("/usr/bin/drive-native")
 SYSTEMCTL = "/usr/bin/systemctl"
 # 测试/开发隔离：设置后优先使用该命令，不落盘、不触碰真实用户单元。
