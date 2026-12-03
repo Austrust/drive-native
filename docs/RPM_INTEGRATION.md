@@ -1,6 +1,6 @@
 # RPM 打包与 Fedora/RHEL 整合
 
-本文记录 `drive-native` 的 RPM 打包方式、目标发行版与实测基线、依赖映射、构建/安装流程及未验证范围。当前状态：**开发版打包实验（0.1.0~dev20261203.2）**，RPM 是新增交付格式，未经过 Fedora/RHEL 发行流程，**未签名、未在真实 Fedora/RHEL 主机安装验证**。自本版起主包把可选的 Nemo/Nautilus/Dolphin 文件管理器集成拆成独立子包（主包只 `Suggests`），安装主包不会再通过 dnf 弱依赖拉入 Nemo；`.deb` 仍是单包、`debian/control` 仍硬依赖 `nemo-python | python3-nautilus`（见 §5.4，属后续工作）。唯一验收状态仍是 [DELIVERY_GATES](../DELIVERY_GATES.md)；.deb 与桌面验收记录见 [UBUNTU_INTEGRATION.md](UBUNTU_INTEGRATION.md)。
+本文记录 `drive-native` 的 RPM 打包方式、目标发行版与实测基线、依赖映射、构建/安装流程及未验证范围。当前状态：**开发版打包实验（0.1.0~dev20261203.2）**，RPM 是新增交付格式，未经过 Fedora/RHEL 发行流程，**未签名**；本版已在真实 Fedora 45 KDE 主机完成覆盖安装、开机自启、零输入自动解锁与 Dolphin 图标验收（§8.3），但 RHEL、签名/仓库场景与长时间运行仍未验证。自本版起主包把可选的 Nemo/Nautilus/Dolphin 文件管理器集成拆成独立子包（主包只 `Suggests`），安装主包不会再通过 dnf 弱依赖拉入 Nemo；`.deb` 仍是单包、`debian/control` 仍硬依赖 `nemo-python | python3-nautilus`（见 §5.4，属后续工作）。唯一验收状态仍是 [DELIVERY_GATES](../DELIVERY_GATES.md)；.deb 与桌面验收记录见 [UBUNTU_INTEGRATION.md](UBUNTU_INTEGRATION.md)。
 
 ## 1. 目标发行版与实测基线
 
@@ -319,7 +319,7 @@ sudo dnf remove drive-native-nemo      # 或只卸载某个可选子包
 ## 7. 限制与未验证项
 
 - **未签名**：没有 GPG 签名，也没有经过 Fedora/RHEL 签名流程；下载后请用发布资产 `SHA256SUMS` 校验。
-- **未在真实 Fedora/RHEL 主机安装/升级/卸载**：本版做了 Fedora 容器内的 `rpmspec -P`、`rpmbuild` 与 `dnf install` 冒烟（结果见 §8），但未做真实主机 dnf 事务、`rpm -V`、SELinux、真实桌面与真实 NAS 验收。
+- **真实主机验收范围**：本版已在真实 Fedora 45 KDE 主机完成覆盖安装、开机自启、零输入自动解锁与 Dolphin 图标目视验收（§8.3）；仍未在 RHEL 10+、未签名/仓库场景、SELinux 收尾策略及长时间运行方面验证。
 - **不是发行版包**：未进入 Fedora Koji/Copr 或 RHEL 构建系统，不提供 debuginfo、源 RPM、updateinfo 或自动更新通道。
 - **GUI 系统库依赖是实测 ELF 分析 + 发行版名称映射，而非逐发行版安装验证**：按 staging 树区分「bundle 自带」与「必须由系统提供」（§5.2），各发行版 Qt/GIO 版本差异仍可能改变实际加载路径；若目标机 GUI 启动报缺库，请以 `ldd /usr/lib/drive-native/gui/drive-native-gui` 与 bundle 内 `ldd` 结果为准并反馈。
 - **RHEL 8/9 不支持**（glibc 2.39 下限）；aarch64 未打包；未测试 Wayland-only 会话（Qt xcb 依赖仍是硬依赖）。
@@ -329,7 +329,7 @@ sudo dnf remove drive-native-nemo      # 或只卸载某个可选子包
 - **`Suggests` 是 hint**：命令行 dnf 不会自动安装，GUI 软件中心可能将其显示为"推荐附加组件"；用户可用 `dnf install drive-native-<desktop>` 显式安装。
 - **`.deb` 未做同类拆分**（§5.4）：安装 `.deb` 仍可能拉入 Nemo 与 gnome-keyring，本批只修 RPM 行为。
 - **升级后首次启动可能仍需手动输入一次 NAS 密码**：旧版把凭据放在 `gnome-keyring`，KDE 下该钥匙环不会随登录 PAM 自动解锁，且回退读取是非交互的（锁定的旧条目读不到）；新版在 GUI 中首次成功输入后改用 KWallet（KDE）/Secret Service，之后重启应自动解锁。这是迁移边界，不是每次开机都需要输入。
-- **从上一版单包到本版 4 包的 `dnf upgrade` 升级路径尚未演练**：本版只做了全新安装/卸载冒烟。升级时 Nemo/Nautilus 扩展文件会从主包移入子包，`dnf` 不会自动卸载旧版曾作为 `Recommends` 拉入的 `nemo-python`/`gnome-keyring`（见 §6 的清理命令）；正式主机升级验收仍需在真实 Fedora 上执行。
+- **从上一版单包到本版 4 包的 `dnf upgrade` 升级路径**：已在真实主机做过 `.1` → `.2` 覆盖安装（同在本批内），但更早的 `0.1.0~dev20261118.1` 单包 → 4 包的跨版本升级仍未演练。升级时 Nemo/Nautilus 扩展文件会从主包移入子包，`dnf` 不会自动卸载旧版曾作为 `Recommends` 拉入的 `nemo-python`/`gnome-keyring`（见 §6 的清理命令）；正式主机升级验收仍需在真实 Fedora 上执行。
 
 ## 8. 远端构建验证记录
 
@@ -353,26 +353,44 @@ sudo dnf remove drive-native-nemo      # 或只卸载某个可选子包
 
 本版验证由本批构建流水线在远端执行（Ubuntu staging + Fedora 容器内 `rpmbuild`/`dnf` 冒烟）。
 
-验证方式：Ubuntu 24.04 构建机（`workstation202611`）产出 staging 树（含 Dolphin 插件），Fedora 40 容器（rpm 4.19.1.1）执行 `rpmbuild`，Fedora 45 容器（rpm 6.1.0 / dnf5）执行安装、卸载与 KDE Supplements 冒烟。**下表是正式构建产物**：`SOURCE_COMMIT=0e47a66fd9af52e7e0c41d18cd4e3a30975316c2`、`BUILD_VERSION=0.1.0~dev20261203.2`（包内身份文件已解包核对）。中间冻结提交（2a8d114、50dea3fa）的验证构建归档在 `notes/build/validation-*/`，其体积/SHA256 与本表不同。
+验证方式：Ubuntu 24.04 构建机（`workstation202611`）产出 staging 树（含 Dolphin 插件），Fedora 40 容器（rpm 4.19.1.1）执行 `rpmbuild`，Fedora 45 容器（rpm 6.1.0 / dnf5）执行安装、卸载与 KDE Supplements 冒烟。**下表是最终正式构建产物**：`SOURCE_COMMIT=7e0ec93bb8e1c7b48fda924aa030cc8a7a9b4d91`、`BUILD_VERSION=0.1.0~dev20261203.2`（包内身份文件已解包核对）。本批中间冻结提交（2a8d114、50dea3fa、0e47a66f）的验证构建归档在 `notes/build/validation-*/`，其体积/SHA256 与本表不同；`0e47a66f` 轮的正式构建在真实主机验收中发现图标命名 bug（见 §8.4），修复后由 `7e0ec93` 重建本表产物。
 
 | 步骤 | 命令/环境 | 结果 |
 |---|---|---|
 | spec 解析 | `rpmspec -P packaging/rpm/drive-native.spec`（F40 容器 rpm 4.19.1.1；Ubuntu rpm 4.18.2） | 通过：两处均 RC=0、stderr 干净。期间修复了 rpm 4.19 的注释宏坑：注释中裸 `%install` 等节名会被展开成节导致 preamble 解析失败，spec 注释里的裸 `%` 已全部转义为 `%%`（纯注释改动，零行为变化）；Ubuntu rpm 4.18 不重现 |
 | 包名与 EVR | `rpmspec -q --qf '%{NAME} %{VERSION} %{RELEASE} %{ARCH}\n'` | 4 行，全部 `0.1.0~dev20261203.2 1 x86_64`：`drive-native`、`drive-native-nemo`、`drive-native-nautilus`、`drive-native-dolphin`。注意多包 spec 的 `rpmspec --requires` 会合并所有包的 Requires，主包依赖必须针对主包 RPM 用 `rpm -qpR` 判定 |
 | 4 包 rpmbuild | `rpmbuild -bb`（fedora:40 容器，`_topdir`/`_stagedir`，预 staging 模式） | **PASS**：`%install`/`%check` 全绿、无 unpackaged files、无 warning；一次产出 4 个包 |
-| 主包 payload | `rpm -qpl`（690 条，含 `.build-id` 链接；installed size **192,988,216 B**） | 含 `/usr/bin/drive-native`、3 个原生二进制、GUI bundle、`/usr/lib64/gio/modules/libdrive-native-probe.so`、共享 provider、4 个 systemd 用户单元、hicolor 图标与文档；**不含** `/usr/share/nemo-python/`、`/usr/share/nautilus-python/`、`/usr/lib64/qt6/plugins/kf6/overlayicon/` |
+| 主包 payload | `rpm -qpl`（690 条，含 `.build-id` 链接；installed size **192,991,143 B**） | 含 `/usr/bin/drive-native`、3 个原生二进制、GUI bundle、`/usr/lib64/gio/modules/libdrive-native-probe.so`、共享 provider、4 个 systemd 用户单元、hicolor 图标与文档；**不含** `/usr/share/nemo-python/`、`/usr/share/nautilus-python/`、`/usr/lib64/qt6/plugins/kf6/overlayicon/` |
 | 主包依赖 | `rpm -qpR` / `--recommends` / `--suggests` | Requires **无** `nemo-python`/`nautilus-python`/`python3-gobject`/`gnome-keyring`/`libQt*`/`libKF6*`；Recommends 仅 `google-noto-sans-cjk-fonts`；Suggests = `drive-native-{dolphin,nautilus,nemo}`；glibc 符号上限 `GLIBC_2.39`（Ubuntu 24.04 原生二进制） |
-| 包内身份 | 解包 RPM 读取 `/usr/share/doc/drive-native/{SOURCE_COMMIT,BUILD_VERSION}` | `SOURCE_COMMIT=0e47a66fd9af52e7e0c41d18cd4e3a30975316c2`；`BUILD_VERSION=0.1.0~dev20261203.2`（与 spec `Version` 一致，spec `%check` 校验；`rpm2cpio` 解包核对） |
-| 子包 payload/依赖 | `rpm -qpl` / `-qpR` / `--supplements` | `drive-native-nemo`：Nemo 扩展，Requires `nemo-python`、`python3-gobject`；`drive-native-nautilus`：Nautilus 扩展，Requires `nautilus-python`、`python3-gobject`；`drive-native-dolphin`：插件（包内 strip 后 **172,520 B**，sha256 `e7b138695efb0dc2dc86148a305b96e75eb3de26fa2b8c2ee2d273773646ccdb`；构建输入未 strip 202,864 B / sha256 `13806c3156a6678d9a2eec7ae7240ebaefcc44047b5e9f32fa13adfdcecd536b`，最高 GLIBC 2.14），Requires `kf6-kio-core-libs` + 自动 soname（`libQt6Core/DBus/Network`、`libKF6KIOCore/CoreAddons`），`Supplements: dolphin`；三者均 `Requires: drive-native = 0.1.0~dev20261203.2-1` |
+| 包内身份 | 解包 RPM 读取 `/usr/share/doc/drive-native/{SOURCE_COMMIT,BUILD_VERSION}` | `SOURCE_COMMIT=7e0ec93bb8e1c7b48fda924aa030cc8a7a9b4d91`；`BUILD_VERSION=0.1.0~dev20261203.2`（与 spec `Version` 一致，spec `%check` 校验；`rpm2cpio` 解包核对） |
+| 子包 payload/依赖 | `rpm -qpl` / `-qpR` / `--supplements` | `drive-native-nemo`：Nemo 扩展，Requires `nemo-python`、`python3-gobject`；`drive-native-nautilus`：Nautilus 扩展，Requires `nautilus-python`、`python3-gobject`；`drive-native-dolphin`：插件（包内 strip 后 **172,520 B**，sha256 `1e893e17185543bae338e37db3ee73579d565a64802332f80b4289d6004d1065`；最高 GLIBC 2.14；插件 `strings -el` 仅含 `drivenative-*` 图标名），Requires `kf6-kio-core-libs` + 自动 soname（`libQt6Core/DBus/Network`、`libKF6KIOCore/CoreAddons`），`Supplements: dolphin`；三者均 `Requires: drive-native = 0.1.0~dev20261203.2-1` |
 | 安装冒烟（fedora:45 容器） | `dnf install <main.rpm>`（默认弱依赖） | **PASS（55 PASS / 0 FAIL）**：事务中无 `nemo`/`nemo-python`/`nautilus-python`/`gnome-keyring`，弱依赖仅拉入 `google-noto-sans-cjk-fonts`；4 个用户单元、CLI、GUI bundle、gio 模块就位；`rpm -V drive-native` 无差异 |
 | 子包安装冒烟 | `dnf install <dolphin.rpm>` / `<nemo.rpm>` | dolphin：**PASS**（`kf6-kio-core-libs` 被解析安装，插件落位）；nemo：**PASS**（Fedora updates 解析并安装 `nemo` + `nemo-python-6.8.0-3.fc45`；Requires 生效） |
 | KDE Supplements 事务 | 容器内先装 Dolphin，再用本地仓库按名安装 `drive-native` | **不保证自动安装**：dnf5 5.4.8 两次复测未自动带入 `drive-native-dolphin`，verifier 在另一环境复测会带入——行为依赖 dnf 版本与仓库状态，不作为验收依据。**交付说明与验收统一要求显式安装插件子包**（显式安装 PASS，且不拉 `nemo`/`nemo-python`/`nautilus`；卸载主包后 Dolphin 保留） |
 | F45 插件兼容性 | F45 容器（Qt 6.11.2 / KF6 6.32.0）`QPluginLoader` 加载 F40 编译的插件 | **PASS**：`load()`、`instance()` cast 为 `KOverlayIconPlugin`、IID `org.kde.overlayicon.drivenative` 均通过；无 daemon/无总线时 `getOverlays` 返回空且不阻塞 |
 | 卸载冒烟 | `dnf remove drive-native drive-native-dolphin` | **PASS**：用户单元、GUI、gio 模块、Dolphin 插件全部移除，无 `/usr` 残留 |
-| 包体积/SHA256 | 4 个产物 + `SHA256SUMS` | 主包 **49,063,989 B** / `93e737363b98729cd7df37aa3861ff09bb18f8bddd3da5951c1780d8a997c62c`；dolphin **69,513 B** / `9fdcf0be4c27d93e8a9d4be031627461743c43666e1861c735345deacd3e44f1`；nautilus **10,845 B** / `f7ad7feec477b4279b2a5caaca11197752f567874171425fd2f794bf5af4fa96`；nemo **10,829 B** / `4670779cd176daf087a0d26ba02e09ae61ed69a986aa1350a68152dfc3b1f246`；`SHA256SUMS` 自身 sha256 `9e0372aaad09c87c5878d786edc700b83d7733d41f3c086a46afa2f3fbb3c8a2`；`sha256sum -c SHA256SUMS` 4/4 OK |
+| 包体积/SHA256 | 4 个产物 + `SHA256SUMS` | 主包 **49,064,521 B** / `367082affe0ab949543a77895d70bca5ff6e608b3b58a0142a2e8d125c61eaf9`；dolphin **70,641 B** / `bc377d80d33dc9d8ffa8f6cd1bf11f1495f27c448df265e224d3c325c1a8e595`；nautilus **11,845 B** / `27730448760d4b7e45f7fbb49a72b444eb356aafd0cd0b4a1488595a3ce4e775`；nemo **11,829 B** / `f5c5f8cbab4d5a32352cffe01379e2dde4c065db57b585962cee97fa7692ec1b`；`SHA256SUMS` 自身 sha256 `adbadb1c9274764f969cfcbade81a7d98e1075c91ebb4619296c27fe1a1da983`；`sha256sum -c SHA256SUMS` 4/4 OK |
+| 图标命名与打包 | `rpm2cpio` 解包 + KDE 图标查找环境对照 | **PASS**：主包含 6 个 `drivenative-*.svg` emblem + `apps/drivenative.svg`，旧 `drive-native*.svg` 为 0；desktop entry 与 autostart 模板 `Icon=drivenative`；Qt（KDE platform theme/breeze）下新名解析到本包 SVG、旧名负向对照解析到 Breeze `drive`（见 §8.4） |
 | 真实 Fedora 主机安装/升级/卸载 | — | **未验证**（容器内等价冒烟已完成；升级路径见 §7） |
 
-### 8.3 上一版冒烟中发现并修复的封装脚本问题
+### 8.3 真实 Fedora 45 KDE 主机验收（本批，PASS）
+
+在目标机 `cao-emhd`（Fedora 45 KDE Plasma，真实 NAS 同步）上覆盖安装本版主包 + `drive-native-dolphin` 子包后完成两轮验收：
+
+| 项目 | 结果 |
+|---|---|
+| 升级/安装 | **PASS**：`.1` 单包 → `.2` 4 包子集覆盖安装成功；`dnf install` 本地 RPM 只装显式指定的主包 + dolphin 子包，未拉入 Nemo/nautilus/gnome-keyring |
+| 凭据迁移边界 | 首次安装后 GUI 手动输入一次 NAS 密码（旧 gnome-keyring 条目无法非交互读取），新版手动解锁成功后写入 KWallet（`kwallet-query -l -f "Drive Native"` 可见 task 条目） |
+| 开机零输入 | **PASS**：`systemctl --user restart drive-native@<slot>` 后 2.3s `GetOverview connection=online, mounted=true`，unlock 单元 success、无钥匙环弹窗；**用户重启系统后** fsd 在登录时启动、unlock 单元 19s 内 success、boot journal 无 `gcr-prompter`，始终未要求输入密码 |
+| 开机自启 | **PASS**：`systemctl --user is-enabled drive-native@<slot>` = enabled；`~/.config/autostart/drive-native-tray.desktop` 存在且 `Exec=/usr/bin/drive-native --tray`、`Icon=drivenative`；重启后托盘进程 `drive-native-gui --tray` 自动出现；GUI 已运行时再执行 `drive-native --tray` 0.25s 安静退出 |
+| Dolphin 显示 | **PASS**：插件在真实会话加载并读到挂载根/`online`；`.1` 首次主机验收发现角标与菜单图标被 Qt 短横线回退解析为 Breeze `drive` 图标（见 §8.4），`.2` 改名后用户目视确认 Dolphin 角标与应用菜单图标恢复正常 |
+| 已知限制 | RPM 仍未签名、未进 dnf 仓库；未在 RHEL 测试；`.deb` 未拆分（§5.4）；升级不会自动卸载旧版弱依赖拉入的 Nemo/gnome-keyring（§6 清理命令） |
+
+### 8.4 主机验收发现的图标命名 bug 与修复（0.1.0~dev20261203.2）
+
+`.1` 首轮主机验收中，Dolphin 角标与应用菜单图标显示为 Breeze 的 `drive`（硬盘）图标。根因：Qt 的图标查找实现了 Icon Theme Specification 的**短横线回退**规则（对非 MimeTypes 上下文生效），`QIcon::fromTheme("drive-native-local")` 依次尝试 `drive-native`、`drive`，而 Breeze 主题存在 `drive`，因此在真实 KDE 会话中命中了 Breeze 图标而不是 hicolor 父主题里的本包图标；应用图标 `drive-native` 同理。修复：emblem 与应用图标改名为项目唯一前缀 `drivenative-{local,pinned,online,pending,sync,error}` / `drivenative`，同步共享 provider、Dolphin 插件映射、desktop/autostart 模板、staging 与 spec `%files`，并新增 provider 测试与 Dolphin 测试套件的 icon-name guard（旧前缀出现即失败）。验证：KDE platform-theme 环境三组对照（新名 → 本包 SVG；旧名 → Breeze `drive`；`drive` → 自身）与真实主机目视确认均通过。
+
+### 8.5 上一版冒烟中发现并修复的封装脚本问题
 
 首次真实全流程冒烟时 rpmbuild 本身全绿，但 `scripts/build-rpm.sh` 的封装层自检有两处误报，已修复：
 
