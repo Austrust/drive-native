@@ -115,13 +115,13 @@ items = menus[0].props.menu.get_items()
 assert len(items) == 4
 stage("menus created")
 items[0].emit("activate")
-wait(lambda: "drive-native-pinned" in folder.emblems, "pin menu and live fixed emblem")
+wait(lambda: "drivenative-pinned" in folder.emblems, "pin menu and live fixed emblem")
 stage("pin complete")
 items[1].emit("activate")
-wait(lambda: "drive-native-local" in folder.emblems, "unpin menu and local emblem")
+wait(lambda: "drivenative-local" in folder.emblems, "unpin menu and local emblem")
 stage("unpin complete")
 items[2].emit("activate")
-wait(lambda: "drive-native-online" in folder.emblems, "release menu and online emblem")
+wait(lambda: "drivenative-online" in folder.emblems, "release menu and online emblem")
 stage("release complete")
 before_retry = overview()["downloads_started"]
 retry_completed = []

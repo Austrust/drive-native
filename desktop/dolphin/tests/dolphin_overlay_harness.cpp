@@ -43,9 +43,9 @@ constexpr auto kExpectedIid = "org.kde.overlayicon.drivenative";
 constexpr int kDefaultWaitMs = 8000;
 
 const QStringList kEmblems = {
-    QStringLiteral("drive-native-local"),   QStringLiteral("drive-native-pinned"),
-    QStringLiteral("drive-native-online"),  QStringLiteral("drive-native-pending"),
-    QStringLiteral("drive-native-sync"),    QStringLiteral("drive-native-error"),
+    QStringLiteral("drivenative-local"),   QStringLiteral("drivenative-pinned"),
+    QStringLiteral("drivenative-online"),  QStringLiteral("drivenative-pending"),
+    QStringLiteral("drivenative-sync"),    QStringLiteral("drivenative-error"),
 };
 
 int g_failures = 0;
@@ -193,7 +193,7 @@ int main(int argc, char **argv)
         QStringLiteral("icons"));
     QCommandLineOption expectSequenceOption(
         QStringLiteral("expect-sequence"),
-        QStringLiteral("expected overlaysChanged sequence, e.g. \"drive-native-sync;drive-native-local\""),
+        QStringLiteral("expected overlaysChanged sequence, e.g. \"drivenative-sync;drivenative-local\""),
         QStringLiteral("sequence"));
     QCommandLineOption expectEmptyOption(
         QStringLiteral("expect-empty"),

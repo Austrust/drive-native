@@ -9,7 +9,7 @@
  * Dolphin (via KIO's KOverlayIconPlugin interface) asks this plugin for a list
  * of overlay icon names for every visible file.  We answer from an in-memory
  * cache with one of the emblems shipped by the main Drive Native package
- * (drive-native-local / -pinned / -online / -pending / -sync / -error).  The
+ * (drivenative-local / -pinned / -online / -pending / -sync / -error).  The
  * mapping is identical to the Nemo/Nautilus provider in
  * desktop/filemanager/drive_native_provider.py (STATES).
  *
@@ -99,7 +99,7 @@ constexpr qint64 kFreshMs = 45000;      // soft refresh for resolved states
 constexpr qint64 kErrorRetryMs = 12000; // retry failed/unknown states sooner
 constexpr int kBusRetryMs = 15000;
 
-constexpr auto kIconError = "drive-native-error";
+constexpr auto kIconError = "drivenative-error";
 
 /*!
  * Status -> emblem mapping.  Keep this in sync with STATES in
@@ -109,22 +109,22 @@ constexpr auto kIconError = "drive-native-error";
 QString statusToIcon(const QString &status)
 {
     static const QHash<QString, QString> mapping = {
-        {QStringLiteral("local_complete"), QStringLiteral("drive-native-local")},
-        {QStringLiteral("pinned_complete"), QStringLiteral("drive-native-pinned")},
-        {QStringLiteral("online_only"), QStringLiteral("drive-native-online")},
-        {QStringLiteral("mixed"), QStringLiteral("drive-native-online")},
-        {QStringLiteral("downloading"), QStringLiteral("drive-native-sync")},
-        {QStringLiteral("updating"), QStringLiteral("drive-native-sync")},
-        {QStringLiteral("pinning"), QStringLiteral("drive-native-sync")},
-        {QStringLiteral("initializing"), QStringLiteral("drive-native-pending")},
-        {QStringLiteral("not_summarized"), QStringLiteral("drive-native-pending")},
-        {QStringLiteral("download_retry"), QStringLiteral("drive-native-pending")},
-        {QStringLiteral("update_retry"), QStringLiteral("drive-native-pending")},
-        {QStringLiteral("pending_upload"), QStringLiteral("drive-native-pending")},
-        {QStringLiteral("download_failed"), QStringLiteral("drive-native-error")},
-        {QStringLiteral("update_failed"), QStringLiteral("drive-native-error")},
-        {QStringLiteral("conflict"), QStringLiteral("drive-native-error")},
-        {QStringLiteral("error"), QStringLiteral("drive-native-error")},
+        {QStringLiteral("local_complete"), QStringLiteral("drivenative-local")},
+        {QStringLiteral("pinned_complete"), QStringLiteral("drivenative-pinned")},
+        {QStringLiteral("online_only"), QStringLiteral("drivenative-online")},
+        {QStringLiteral("mixed"), QStringLiteral("drivenative-online")},
+        {QStringLiteral("downloading"), QStringLiteral("drivenative-sync")},
+        {QStringLiteral("updating"), QStringLiteral("drivenative-sync")},
+        {QStringLiteral("pinning"), QStringLiteral("drivenative-sync")},
+        {QStringLiteral("initializing"), QStringLiteral("drivenative-pending")},
+        {QStringLiteral("not_summarized"), QStringLiteral("drivenative-pending")},
+        {QStringLiteral("download_retry"), QStringLiteral("drivenative-pending")},
+        {QStringLiteral("update_retry"), QStringLiteral("drivenative-pending")},
+        {QStringLiteral("pending_upload"), QStringLiteral("drivenative-pending")},
+        {QStringLiteral("download_failed"), QStringLiteral("drivenative-error")},
+        {QStringLiteral("update_failed"), QStringLiteral("drivenative-error")},
+        {QStringLiteral("conflict"), QStringLiteral("drivenative-error")},
+        {QStringLiteral("error"), QStringLiteral("drivenative-error")},
     };
     return mapping.value(status);
 }
@@ -869,7 +869,7 @@ void DriveNativeOverlayPlugin::applyStatesReply(const QString &service,
                         statusToIcon(entry.value(QStringLiteral("status")).toString());
                     if (icon.isEmpty()) {
                         // Unknown future status: same fallback as the Nemo
-                        // provider (STATES.get(..., "drive-native-error")).
+                        // provider (STATES.get(..., "drivenative-error")).
                         isError = true;
                     } else {
                         overlays = QStringList{icon};

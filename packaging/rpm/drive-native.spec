@@ -61,7 +61,7 @@
 %global __provides_exclude_from ^/usr/lib/drive-native/gui/.*$
 
 Name:           drive-native
-Version:        0.1.0~dev20261203.1
+Version:        0.1.0~dev20261203.2
 Release:        1
 Summary:        Native Synology Drive client for Linux
 License:        MIT
@@ -377,8 +377,8 @@ fi
 %dir /usr/share/drive-native
 %dir /usr/share/drive-native/filemanager
 /usr/share/drive-native/filemanager/drive_native_provider.py
-/usr/share/icons/hicolor/scalable/emblems/drive-native-*.svg
-/usr/share/icons/hicolor/scalable/apps/drive-native.svg
+/usr/share/icons/hicolor/scalable/emblems/drivenative-*.svg
+/usr/share/icons/hicolor/scalable/apps/drivenative.svg
 /usr/share/applications/drive-native.desktop
 /usr/lib/systemd/user/drive-native.service
 /usr/lib/systemd/user/drive-native-unlock.service
@@ -399,6 +399,20 @@ fi
 /usr/lib64/qt6/plugins/kf6/overlayicon/libdrive_native_dolphin.so
 
 %changelog
+* Thu Dec 03 2026 Drive Native contributors <noreply@example.invalid> - 0.1.0~dev20261203.2-1
+- Fix the file-manager status icons: rename the hicolor emblems and the
+  application icon from drive-native-* to drivenative-* and use the same names
+  in the shared Nemo/Nautilus provider and the Dolphin overlay plug-in. Qt's
+  icon lookup implements the Icon Theme Specification dash fallback in a real
+  KDE session, so "drive-native-local" resolved to Breeze's generic "drive"
+  (hard-disk) icon and Dolphin drew the wrong badge while the application menu
+  showed the hard-disk icon instead of the Drive Native icon. The emblems are
+  still shipped in hicolor/scalable/emblems and referenced by their theme
+  names; the new project-unique prefix makes the fallback unambiguous.
+  dash-fallback regression guards are included in the provider tests and the
+  Dolphin plug-in test suite.
+- No schema/IPC change; this is the second packaging build of the Fedora/KDE
+  batch (the previous one is 0.1.0~dev20261203.1).
 * Thu Dec 03 2026 Drive Native contributors <noreply@example.invalid> - 0.1.0~dev20261203.1-1
 - Split the optional file-manager integrations out of the main package so a
   Fedora/KDE install no longer drags in Nemo: the main package now only keeps

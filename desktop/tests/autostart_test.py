@@ -93,7 +93,7 @@ class AutostartTest(unittest.TestCase):
             "Type=Application",
             "Name=Drive Native",
             f"Exec={LAUNCHER} --tray",
-            "Icon=drive-native",
+            "Icon=drivenative",
             "Terminal=false",
             "X-GNOME-Autostart-enabled=true",
             "X-KDE-autostart-after=panel",

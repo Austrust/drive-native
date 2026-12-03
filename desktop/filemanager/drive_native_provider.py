@@ -12,21 +12,21 @@ from gi.repository import GObject, Gio, GLib
 NAME = "org.drivenative.Client1"
 PATH = "/org/drivenative/Client1"
 STATES = {
-    "initializing": ("初始化预览 · 正文尚未可用", "drive-native-pending"),
-    "not_summarized": ("状态尚未汇总", "drive-native-pending"),
-    "download_retry": ("下载失败 · 将重试", "drive-native-pending"),
-    "update_retry": ("更新失败 · 将重试", "drive-native-pending"),
-    "download_failed": ("下载失败", "drive-native-error"),
-    "update_failed": ("更新失败 · 旧版可用", "drive-native-error"),
-    "online_only": ("仅在线", "drive-native-online"),
-    "local_complete": ("本地可用", "drive-native-local"),
-    "pinned_complete": ("已固定", "drive-native-pinned"),
-    "pinning": ("正在固定", "drive-native-sync"),
-    "downloading": ("正在下载", "drive-native-sync"),
-    "updating": ("正在更新 · 保留已有完整版本", "drive-native-sync"),
-    "pending_upload": ("等待同步", "drive-native-pending"),
-    "conflict": ("需要处理冲突", "drive-native-error"),
-    "mixed": ("部分本地可用", "drive-native-online"),
+    "initializing": ("初始化预览 · 正文尚未可用", "drivenative-pending"),
+    "not_summarized": ("状态尚未汇总", "drivenative-pending"),
+    "download_retry": ("下载失败 · 将重试", "drivenative-pending"),
+    "update_retry": ("更新失败 · 将重试", "drivenative-pending"),
+    "download_failed": ("下载失败", "drivenative-error"),
+    "update_failed": ("更新失败 · 旧版可用", "drivenative-error"),
+    "online_only": ("仅在线", "drivenative-online"),
+    "local_complete": ("本地可用", "drivenative-local"),
+    "pinned_complete": ("已固定", "drivenative-pinned"),
+    "pinning": ("正在固定", "drivenative-sync"),
+    "downloading": ("正在下载", "drivenative-sync"),
+    "updating": ("正在更新 · 保留已有完整版本", "drivenative-sync"),
+    "pending_upload": ("等待同步", "drivenative-pending"),
+    "conflict": ("需要处理冲突", "drivenative-error"),
+    "mixed": ("部分本地可用", "drivenative-online"),
 }
 STATUS_SIGNAL_INTERVAL = 1.0
 STATUS_KINDS = frozenset(("status", "listing", "subtree"))
@@ -310,9 +310,9 @@ def build_provider(FileManager):
                 self.pending.add(path)
                 self._schedule()
                 return
-            label, emblem = STATES.get(state.get("status"), ("状态不可用", "drive-native-error"))
+            label, emblem = STATES.get(state.get("status"), ("状态不可用", "drivenative-error"))
             if state.get("error"):
-                label, emblem = "状态读取失败", "drive-native-error"
+                label, emblem = "状态读取失败", "drivenative-error"
             if self.connection != "online":
                 label += " · 未连接同步"
             file.add_string_attribute("drive_native_status", label)
@@ -367,7 +367,7 @@ def build_provider(FileManager):
                 name="DriveNative::menu",
                 label="Drive Native",
                 tip="管理本地可用性",
-                icon="drive-native-online",
+                icon="drivenative-online",
             )
             submenu = FileManager.Menu()
             root.set_submenu(submenu)

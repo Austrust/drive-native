@@ -164,6 +164,13 @@ podman）、`_IMAGE`、`_CONTAINER`、`_BUILD_TYPE`、`_TESTS=ON|OFF`、`_STRIP=
 > 注意：Fedora 上的 KIO 拆包，运行时库由 `kf6-kio-core-libs` 提供，`kf6-kio`
 > 不是可依赖的运行时包名。
 
+> 图标命名注意：emblem 必须以项目唯一前缀 `drivenative-` 命名。Qt 的图标查找实现了
+> Icon Theme Specification 的「短横线回退」规则（在真实 KDE 会话中对非 MimeTypes 上下文
+> 生效）：`drive-native-local` 会依次回退到 `drive-native`、`drive`，而 Breeze 主题恰好
+> 有 `drive`（硬盘图标），结果 Dolphin 角标和应用菜单图标都会显示成 Breeze 的硬盘图标。
+> 因此插件与共享 provider 只允许返回 `drivenative-local|pinned|online|pending|sync|error`；
+> `run-tests.sh` 的 icon-name guard 会在出现旧前缀时失败。
+
 ## 7. 运行时数据流
 
 ```
@@ -198,20 +205,20 @@ Dolphin (GUI 线程)
   不读文件内容、不列目录、不写任何文件、不发 `SetPinned/ReleaseSpace/RetryDownloads`。
 - **离线/异常降级**：无会话总线 → 只记一条日志后保持空；无服务 → 空；
   `GetOverview` 非法/超时 → 不产生映射（空）；挂载根已建立但 `GetStates`
-  超时或条目缺失 → `drive-native-error`，12s 后自动重试。
+  超时或条目缺失 → `drivenative-error`，12s 后自动重试。
 
 ## 8. 状态映射表（与 Nemo/Nautilus 共用一套，`desktop/filemanager/drive_native_provider.py` 的 `STATES`）
 
 | Drive Native status | 徽标图标名 | 视觉含义 |
 | --- | --- | --- |
-| `local_complete` | `drive-native-local` | 本地可用 |
-| `pinned_complete` | `drive-native-pinned` | 已固定 |
-| `online_only` / `mixed` | `drive-native-online` | 仅在线 / 部分本地可用 |
-| `downloading` / `updating` / `pinning` | `drive-native-sync` | 正在下载/更新/固定 |
-| `initializing` / `not_summarized` / `download_retry` / `update_retry` / `pending_upload` | `drive-native-pending` | 预览/待同步/将重试 |
-| `download_failed` / `update_failed` / `conflict` | `drive-native-error` | 失败/冲突，需要处理 |
-| 未知状态字符串（前向兼容兜底） | `drive-native-error` | 与 Nemo provider 的 `STATES.get(..., error)` 一致 |
-| `GetStates` 条目缺失 / `error` 非空 | `drive-native-error` | 状态读取失败 |
+| `local_complete` | `drivenative-local` | 本地可用 |
+| `pinned_complete` | `drivenative-pinned` | 已固定 |
+| `online_only` / `mixed` | `drivenative-online` | 仅在线 / 部分本地可用 |
+| `downloading` / `updating` / `pinning` | `drivenative-sync` | 正在下载/更新/固定 |
+| `initializing` / `not_summarized` / `download_retry` / `update_retry` / `pending_upload` | `drivenative-pending` | 预览/待同步/将重试 |
+| `download_failed` / `update_failed` / `conflict` | `drivenative-error` | 失败/冲突，需要处理 |
+| 未知状态字符串（前向兼容兜底） | `drivenative-error` | 与 Nemo provider 的 `STATES.get(..., error)` 一致 |
+| `GetStates` 条目缺失 / `error` 非空 | `drivenative-error` | 状态读取失败 |
 | 路径在任何挂载根之外、非 `file://`、缓存未命中首调 | `（空）` | 不显示徽标 |
 
 `connection != "online"` 时：Nemo provider 会在文本列追加“未连接同步”，Dolphin overlay
@@ -247,7 +254,7 @@ export XDG_RUNTIME_DIR=/run/user/1000
 OUT=~/work/dn-dolphin/out
 $OUT/tests/dolphin_overlay_harness $OUT/libdrive_native_dolphin.so \
     --path "/home/user/DriveMounts/Personal_Sync/example.md" \
-    --expect drive-native-local
+    --expect drivenative-local
 ```
 
 也可在 rootless 容器内挂宿主会话总线复现（任务书要求的方法）：
@@ -260,11 +267,11 @@ podman run --rm --userns=keep-id --security-opt label=disable \
     localhost/dn-dolphin-kf6-build:fc45 \
     bash -lc "/out/tests/dolphin_overlay_harness /out/libdrive_native_dolphin.so \
         --path /home/user/DriveMounts/Personal_Sync/example.md \
-        --expect drive-native-local --wait-ms 8000"
+        --expect drivenative-local --wait-ms 8000"
 ```
 
 真实数据实测（工作区 `notes/dolphin/evidence/real-bus-evidence.log`，该证据目录在仓库外、不随提交发布）：
-`local_complete` → `drive-native-local`、挂载根 `mixed` → `drive-native-online`、
+`local_complete` → `drivenative-local`、挂载根 `mixed` → `drivenative-online`、
 挂载根外路径 → 空；6 个 `drive-native-*` 图标名在 hicolor 主题中均可解析并渲染
 （`--check-icons --require-icons` PASS）。
 
@@ -281,9 +288,9 @@ podman run --rm --userns=keep-id --security-opt label=disable \
    ```
 3. **完全退出并重启 Dolphin**（插件在视图创建时加载）：`killall dolphin` 后重新打开。
 4. 打开 `~/DriveMounts/Personal_Sync`，应看到状态徽标：
-   - 本地可用文件 → 绿色/本地徽标（`drive-native-local`）
-   - 仅在线文件 → 在线徽标（`drive-native-online`）
-   - 正在同步中的文件 → 同步徽标（`drive-native-sync`）
+   - 本地可用文件 → 绿色/本地徽标（`drivenative-local`）
+   - 仅在线文件 → 在线徽标（`drivenative-online`）
+   - 正在同步中的文件 → 同步徽标（`drivenative-sync`）
 5. 想确认插件被加载，可临时开日志：
    ```bash
    QT_LOGGING_RULES='drive_native.dolphin.debug=true' dolphin
@@ -312,7 +319,7 @@ podman run --rm --userns=keep-id --security-opt label=disable \
 2. **没有 tooltip**：Dolphin overlay 只能显示图标，无法像 Nemo 文本列那样提示
    “未连接同步/具体错误原因”。`connection != online` 时图标仍按最后状态显示。
 3. **错误徽标语义较粗**：与 Nemo provider 对齐——`GetStates` 超时/缺失条目也显示
-   `drive-native-error`（12s 后自动重试）。若 daemon 长时间卡顿，可能短暂出现红色徽标。
+   `drivenative-error`（12s 后自动重试）。若 daemon 长时间卡顿，可能短暂出现红色徽标。
 4. **挂载根为 `/` 的保护**：插件拒绝 `mount == "/"`（否则全盘都会匹配）；Drive Native
    实际不挂载到根，属防御性限制。
 5. **多挂载嵌套**：取最长匹配根；若两个服务返回相同根，按服务名迭代顺序取先者

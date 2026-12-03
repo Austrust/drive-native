@@ -1,3 +1,18 @@
+drive-native (0.1.0~dev20261203.2) unstable; urgency=medium
+
+  * Fix the file-manager status icons: the hicolor emblems and the application
+    icon are renamed from drive-native-* to drivenative-*, and the shared
+    Nemo/Nautilus provider and the Dolphin overlay plug-in emit the new names.
+    Qt's icon lookup applies the Icon Theme Specification dash fallback inside
+    a real KDE session, so "drive-native-local" resolved to Breeze's generic
+    "drive" (hard-disk) icon: Dolphin showed the wrong badge and the
+    application menu showed the hard-disk icon instead of the Drive Native
+    icon. The project-unique prefix makes the fallback unambiguous; the
+    provider tests and the Dolphin plug-in suite now guard against the old
+    collision-prone names. No schema/IPC change.
+
+ -- Drive Native contributors <noreply@example.invalid>  Thu, 03 Dec 2026 19:30:00 +0800
+
 drive-native (0.1.0~dev20261203.1) unstable; urgency=medium
 
   * Fedora 45 / KDE fix batch. The source tree carries the desktop fixes; the

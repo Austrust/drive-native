@@ -28,7 +28,7 @@ class Tests(unittest.TestCase):
         self.task.cache[file.path] = {'status': 'initializing', 'offline_available': False}
         self.task.update_file_info(file)
         self.assertIn('正文尚未可用', file.attributes['drive_native_status'])
-        self.assertEqual(file.emblems, ['drive-native-pending'])
+        self.assertEqual(file.emblems, ['drivenative-pending'])
         self.assertEqual(self.task.get_file_items([file]), ())
         with patch.object(self.task, '_call') as call:
             self.task._activate(None, [file.path], 'SetPinned', True)
@@ -60,13 +60,13 @@ class Tests(unittest.TestCase):
         with patch.object(self.task,'_call',side_effect=AssertionError('unexpected D-Bus request')):
             self.task.update_file_info(file)
         self.assertEqual(file.attributes['drive_native_status'],'已固定')
-        self.assertEqual(file.emblems,['drive-native-pinned'])
+        self.assertEqual(file.emblems,['drivenative-pinned'])
     def test_bounded_directory_summary_is_neutral(self):
         file=File('/tmp/synthetic-drive-mount/large')
         self.task.cache[file.path]={'status':'not_summarized'};self.task.update_file_info(file)
         self.assertEqual(file.attributes['drive_native_status'],'状态尚未汇总')
-        self.assertEqual(file.emblems,['drive-native-pending'])
-        self.assertNotIn('drive-native-error',file.emblems)
+        self.assertEqual(file.emblems,['drivenative-pending'])
+        self.assertNotIn('drivenative-error',file.emblems)
     def test_unchanged_status_signal_does_not_invalidate_other_extensions(self):
         file=File('/tmp/synthetic-drive-mount/file')
         state={'path':file.path,'status':'local_complete'}
@@ -206,6 +206,20 @@ class Tests(unittest.TestCase):
         self.task._release([self.task.root + '/folder'])
         self.assertEqual(calls, ['BeginReleaseSpace', 'GetReleaseJob'])
         self.assertIn('释放未完成', notifications[-1])
+
+    def test_emblem_names_use_project_unique_prefix_and_ship_as_icons(self):
+        # Qt resolves themed icons with a dash fallback: "drive-native-local"
+        # would be tried as "drive-native" and then as Breeze's generic "drive"
+        # icon in a real KDE session (observed as the wrong Dolphin badge and
+        # the wrong application icon). Every emblem must therefore carry the
+        # project-unique "drivenative-" prefix and exist in the icon bundle.
+        icons = Path(__file__).parents[1] / "nemo" / "icons"
+        names = {emblem for _label, emblem in m.STATES.values()}
+        self.assertTrue(names)
+        for name in sorted(names):
+            self.assertTrue(name.startswith("drivenative-"), name)
+            self.assertEqual(name.split("-", 1)[0], "drivenative", name)
+            self.assertTrue((icons / (name + ".svg")).is_file(), name)
 
     def test_status_signal_storm_issues_single_overview(self):
         calls = []

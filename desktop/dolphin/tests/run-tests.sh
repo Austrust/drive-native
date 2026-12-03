@@ -71,6 +71,37 @@ run() {
 }
 
 # ---------------------------------------------------------------------------
+# 0. Icon-name collision guard.
+#
+# Qt's icon lookup falls back to a less specific name at each dash (the
+# Icon Theme Specification rule that Qt implements for non-MimeTypes
+# contexts).  "drive-native-local" therefore resolves to Breeze's generic
+# "drive" icon inside a real KDE session, which made Dolphin draw the wrong
+# badge.  The plugin must only emit names under the project-unique
+# "drivenative-" prefix, and no legacy "drive-native-*" name may survive.
+# ---------------------------------------------------------------------------
+if command -v strings >/dev/null 2>&1; then
+    run "icon names use the collision-free drivenative- prefix" \
+        bash -c '
+            so=$1
+            names=$(strings -el "$so" | grep -E "^drivenative-" || true)
+            [ -n "$names" ] || { echo "no drivenative-* icon names embedded" >&2; exit 1; }
+            if strings -el "$so" | grep -qE "^drive-native-"; then
+                echo "legacy collision-prone drive-native-* icon names found" >&2
+                exit 1
+            fi
+            while IFS= read -r name; do
+                [ "${name%%-*}" = "drivenative" ] || {
+                    echo "icon name does not use drivenative- prefix: $name" >&2
+                    exit 1
+                }
+            done <<< "$names"
+        ' _ "$PLUGIN"
+else
+    echo "note: strings(1) not available; skipping icon-name collision guard"
+fi
+
+# ---------------------------------------------------------------------------
 # 1. Load, metadata, cast, and complete inertness without a session bus.
 # ---------------------------------------------------------------------------
 run "load+metadata+cast and inert without a session bus" \
@@ -79,7 +110,7 @@ run "load+metadata+cast and inert without a session bus" \
 # ---------------------------------------------------------------------------
 # 2. Icon theme check (only meaningful when the main package is installed).
 # ---------------------------------------------------------------------------
-if [ -f /usr/share/icons/hicolor/scalable/emblems/drive-native-local.svg ]; then
+if [ -f /usr/share/icons/hicolor/scalable/emblems/drivenative-local.svg ]; then
     run "drive-native emblems resolve in the installed icon theme" \
         "$HARNESS" "$PLUGIN" --check-icons --require-icons
 else
@@ -114,19 +145,19 @@ expect_none() { # expect_none <label> <path>
     "$HARNESS" "$PLUGIN" --path "$2" --expect-empty --wait-ms 1500 || fail=1
 }
 
-expect_icon "local_complete -> local"  "$TMPROOT/mount-a/file-local"    drive-native-local
-expect_icon "pinned_complete -> pinned" "$TMPROOT/mount-a/file-pinned"  drive-native-pinned
-expect_icon "online_only -> online"    "$TMPROOT/mount-a/file-online"   drive-native-online
-expect_icon "mixed -> online"          "$TMPROOT/mount-a/file-mixed"    drive-native-online
-expect_icon "downloading -> sync"      "$TMPROOT/mount-a/file-sync"     drive-native-sync
-expect_icon "updating -> sync"         "$TMPROOT/mount-a/file-updating" drive-native-sync
-expect_icon "pending_upload -> pending" "$TMPROOT/mount-a/file-pending" drive-native-pending
-expect_icon "initializing -> pending"  "$TMPROOT/mount-a/file-init"     drive-native-pending
-expect_icon "download_retry -> pending" "$TMPROOT/mount-a/file-retry"   drive-native-pending
-expect_icon "download_failed -> error" "$TMPROOT/mount-a/file-error"    drive-native-error
-expect_icon "conflict -> error"        "$TMPROOT/mount-a/file-conflict" drive-native-error
-expect_icon "unknown status -> error"  "$TMPROOT/mount-a/file-unknown"  drive-native-error
-expect_icon "path missing in reply -> error" "$TMPROOT/mount-a/file-missing" drive-native-error
+expect_icon "local_complete -> local"  "$TMPROOT/mount-a/file-local"    drivenative-local
+expect_icon "pinned_complete -> pinned" "$TMPROOT/mount-a/file-pinned"  drivenative-pinned
+expect_icon "online_only -> online"    "$TMPROOT/mount-a/file-online"   drivenative-online
+expect_icon "mixed -> online"          "$TMPROOT/mount-a/file-mixed"    drivenative-online
+expect_icon "downloading -> sync"      "$TMPROOT/mount-a/file-sync"     drivenative-sync
+expect_icon "updating -> sync"         "$TMPROOT/mount-a/file-updating" drivenative-sync
+expect_icon "pending_upload -> pending" "$TMPROOT/mount-a/file-pending" drivenative-pending
+expect_icon "initializing -> pending"  "$TMPROOT/mount-a/file-init"     drivenative-pending
+expect_icon "download_retry -> pending" "$TMPROOT/mount-a/file-retry"   drivenative-pending
+expect_icon "download_failed -> error" "$TMPROOT/mount-a/file-error"    drivenative-error
+expect_icon "conflict -> error"        "$TMPROOT/mount-a/file-conflict" drivenative-error
+expect_icon "unknown status -> error"  "$TMPROOT/mount-a/file-unknown"  drivenative-error
+expect_icon "path missing in reply -> error" "$TMPROOT/mount-a/file-missing" drivenative-error
 expect_none "path outside every mount root" "$TMPROOT/outside"
 exit "$fail"
 EOS
@@ -147,7 +178,7 @@ trap 'kill "$daemon" 2>/dev/null || true' EXIT
 sleep 0.6
 "$HARNESS" "$PLUGIN" --path "$TMPROOT/mount-flip/file-flip" \
     --expect-first "" \
-    --expect-sequence "drive-native-sync;drive-native-local" \
+    --expect-sequence "drivenative-sync;drivenative-local" \
     --wait-ms 9000
 EOS
 run "fake daemon: StatusChanged refreshes sync -> local" \
@@ -173,9 +204,9 @@ sleep 0.8
 
 fail=0
 "$HARNESS" "$PLUGIN" --path "$TMPROOT/mount-a/file-local" \
-    --expect drive-native-online --wait-ms 6000 || fail=1
+    --expect drivenative-online --wait-ms 6000 || fail=1
 "$HARNESS" "$PLUGIN" --path "$TMPROOT/mount-a/mount-b/file-local" \
-    --expect drive-native-local --wait-ms 6000 || fail=1
+    --expect drivenative-local --wait-ms 6000 || fail=1
 exit "$fail"
 EOS
 run "fake daemons: two mounts, deepest root wins" \

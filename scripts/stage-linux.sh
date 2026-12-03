@@ -42,7 +42,7 @@ fi
 
 install -d "$stage/usr/share/icons/hicolor/scalable/emblems"
 install -m644 desktop/nemo/icons/*.svg "$stage/usr/share/icons/hicolor/scalable/emblems/"
-install -Dm644 desktop/nemo/icons/drive-native-sync.svg "$stage/usr/share/icons/hicolor/scalable/apps/drive-native.svg"
+install -Dm644 desktop/nemo/icons/drivenative-sync.svg "$stage/usr/share/icons/hicolor/scalable/apps/drivenative.svg"
 install -Dm644 desktop/drive-native.desktop "$stage/usr/share/applications/drive-native.desktop"
 install -Dm644 desktop/drive-native.service "$stage/usr/lib/systemd/user/drive-native.service"
 install -Dm644 desktop/drive-native-unlock.service "$stage/usr/lib/systemd/user/drive-native-unlock.service"
