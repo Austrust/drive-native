@@ -180,7 +180,7 @@ spec 固定 `%global _binary_payload w19.xzdio`，不继承构建机的 rpm 宏�
 
 - 子包都版本锁定主包：扩展通过 D-Bus 与已安装的 fsd/worker 通信，并 import 主包的共享 provider。
 - 主包不再包含 Nemo/Nautilus 扩展文件。安装主包不会安装任何文件管理器或 Python 绑定：`Suggests` 是 hint，dnf 默认不安装（§5）。
-- `drive-native-dolphin` 的 `Supplements: dolphin` 是**反向**弱依赖：安装 Dolphin 的事务会把插件纳入候选；主包对插件的正向关系仍只是 `Suggests`。只安装主包、不装 Dolphin 的系统不会因此装上 Dolphin。
+- `drive-native-dolphin` 的 `Supplements: dolphin` 是**反向**弱依赖，但只在被补充包参与同一个 dnf 解析事务时才生效：例如在启用的仓库中同时安装/升级 Dolphin 与插件包时 dnf 可自动带入插件；**Dolphin 已安装后单独安装主包 RPM（或按名安装主包）不会自动安装 `drive-native-dolphin`**，需要显式 `dnf install drive-native-dolphin`。主包对插件的正向关系仍只是 `Suggests`；只安装主包、不装 Dolphin 的系统不会因此装上 Dolphin。本版交付的本地 RPM 文件不在任何仓库中，因此主机验收必须显式安装插件子包。
 - Dolphin 通过 `KPluginMetaData::findPlugins("kf6/overlayicon")` + `QPluginLoader` 发现插件，接受无 JSON 元数据的 `.so`，因此子包只安装那一个 `.so`，不额外安装 `.json`/helper；插件运行时不写任何文件。
 - `Requires: kf6-kio-core-libs` 是 KIO 的运行时库包（提供 `libKF6KIOCore.so.6`；Fedora 把 KIO 拆成 core/core-libs/devel 等子包，运行时库在 `kf6-kio-core-libs`）。插件对 `libQt6Core`/`libQt6DBus`/`libKF6*` 的库依赖由 rpmbuild 自动 soname 依赖补充。
 
@@ -241,7 +241,7 @@ PyInstaller bundle 内的 Qt/Python/shiboken 私有库不进入 `Requires`/`Prov
 | 中日韩字体 | `google-noto-sans-cjk-fonts` | 主包 `Recommends` | 替代 deb 的 `fonts-noto-cjk`；默认安装 |
 | Nemo 集成 | `drive-native-nemo`（子包 `Requires` `nemo-python`、`python3-gobject`） | 主包 `Suggests` | 显式安装子包才拉 `nemo-python`（Nemo 本体由它带入）；安装主包不会 |
 | Nautilus 集成 | `drive-native-nautilus`（子包 `Requires` `nautilus-python`、`python3-gobject`） | 主包 `Suggests` | 同上；RHEL 10 的 `nautilus-python` 来自 EPEL |
-| Dolphin 集成 | `drive-native-dolphin`（子包 `Requires` `kf6-kio-core-libs`；`Supplements: dolphin`） | 主包 `Suggests` + 子包反向 weak 依赖 | KDE 主机安装 Dolphin 时插件随弱依赖进入事务；GNOME 主机不受影响 |
+| Dolphin 集成 | `drive-native-dolphin`（子包 `Requires` `kf6-kio-core-libs`；`Supplements: dolphin`） | 主包 `Suggests` + 子包反向 weak 依赖 | 显式安装子包才装插件；`Supplements` 只在 Dolphin 与插件同处一个仓库解析事务时生效（见 §5.3），GNOME 主机不受影响 |
 | 凭据钥匙串 | 不再声明 | — | 打包侧已移除 `gnome-keyring` `Recommends`。KDE 下 GUI 优先使用 KWallet（`kdewallet`，由 `plasmakwallet-pam` 随登录自动解锁）；Secret Service 只作为 GNOME/其他桌面与 KWallet 不可用时的回退 |
 
 gnome-keyring 变化：KDE Plasma 由 `plasmakwallet-pam` 在登录时自动解锁 KDE 钱包（`kdewallet`），而 `gnome-keyring` 在 SDDM/KDE 下没有 PAM 自动解锁。旧版 `Recommends: gnome-keyring` 恰好把它装进 KDE 主机，导致后台 unlock 服务读不到凭据、每次开机都要重输 NAS 密码（对应问题 #2）。本版 GUI 在 KDE 下优先使用 KWallet（随登录自动解锁），Secret Service 仅作 GNOME/其他桌面的主路径以及 KWallet 不可用时的回退；打包侧不再推荐任何钥匙串实现，Secret Service 提供方通常由桌面环境自带。
@@ -324,7 +324,7 @@ sudo dnf remove drive-native-nemo      # 或只卸载某个可选子包
 - **GUI 系统库依赖是实测 ELF 分析 + 发行版名称映射，而非逐发行版安装验证**：按 staging 树区分「bundle 自带」与「必须由系统提供」（§5.2），各发行版 Qt/GIO 版本差异仍可能改变实际加载路径；若目标机 GUI 启动报缺库，请以 `ldd /usr/lib/drive-native/gui/drive-native-gui` 与 bundle 内 `ldd` 结果为准并反馈。
 - **RHEL 8/9 不支持**（glibc 2.39 下限）；aarch64 未打包；未测试 Wayland-only 会话（Qt xcb 依赖仍是硬依赖）。
 - **RPM 构建不重复跑测试**：测试门禁仍由 `debian/rules` 的 `dh_auto_test` 与发布验证承担。
-- **可选子包依赖目标发行版仓库**：`drive-native-nemo` 需要 `nemo-python`，`drive-native-nautilus` 需要 `nautilus-python`，`drive-native-dolphin` 需要 `kf6-kio-core-libs`。本次 fedora:45 容器冒烟中 **`nemo-python` 不在 Fedora 官方仓库**（`dnf install drive-native-nemo` 报缺失依赖）；用户系统若已安装 Nemo 及其 Python 绑定（现场 `cao-emhd` 即已装 `nemo-6.8.3` + `nemo-python`）则可正常安装该子包，RHEL 10 需 EPEL/第三方源。`nautilus-python` 由 Fedora/EPEL 提供（RHEL 10 为 EPEL）。不具备这些包时**只有对应子包不可用**，主包与 CLI/FUSE 功能不受影响（`Suggests` 缺失会被 dnf 忽略）。
+- **可选子包依赖目标发行版仓库**：`drive-native-nemo` 需要 `nemo-python`，`drive-native-nautilus` 需要 `nautilus-python`，`drive-native-dolphin` 需要 `kf6-kio-core-libs`。`nemo-python` 由 Fedora updates 仓库提供（fedora:45 实测可解析 `nemo-python-6.8.0-3.fc45`），但不同 Fedora/RHEL 版本是否提供需以目标仓库为准；RHEL 10 需 EPEL/第三方源。用户系统若已安装 Nemo 及其 Python 绑定则可正常安装该子包。`nautilus-python` 由 Fedora/EPEL 提供（RHEL 10 为 EPEL）。不具备这些包时**只有对应子包不可用**，主包与 CLI/FUSE 功能不受影响（`Suggests` 缺失会被 dnf 忽略）。
 - **Dolphin 插件是 KF6 编译产物**：插件在 Fedora 40 容器（glibc 2.39 基线，KF6 6.x）内构建，通过 KF6/Qt6 的稳定 ABI 与 soname 依赖在更新发行版上加载；若目标系统的 KF6 主版本与构建环境差异过大，插件可能加载失败——此时只有 `drive-native-dolphin` 子包受影响，主程序与 Nemo/Nautilus 子包不受影响。Dolphin 中的实际图标显示仍需真实桌面人工验收。
 - **`Suggests` 是 hint**：命令行 dnf 不会自动安装，GUI 软件中心可能将其显示为"推荐附加组件"；用户可用 `dnf install drive-native-<desktop>` 显式安装。
 - **`.deb` 未做同类拆分**（§5.4）：安装 `.deb` 仍可能拉入 Nemo 与 gnome-keyring，本批只修 RPM 行为。
@@ -365,7 +365,7 @@ sudo dnf remove drive-native-nemo      # 或只卸载某个可选子包
 | 子包 payload/依赖 | `rpm -qpl` / `-qpR` / `--supplements` | `drive-native-nemo`：Nemo 扩展，Requires `nemo-python`、`python3-gobject`；`drive-native-nautilus`：Nautilus 扩展，Requires `nautilus-python`、`python3-gobject`；`drive-native-dolphin`：插件，Requires `kf6-kio-core-libs` + 自动 soname（`libQt6Core/DBus/Network`、`libKF6KIOCore/CoreAddons`），`Supplements: dolphin`；三者均 `Requires: drive-native = 0.1.0~dev20261203.1-1` |
 | 安装冒烟（fedora:45 容器） | `dnf install <main.rpm>`（默认弱依赖） | **PASS**：事务中无 `nemo`/`nemo-python`/`nautilus-python`/`gnome-keyring`，弱依赖仅拉入 `google-noto-sans-cjk-fonts`；4 个用户单元、CLI、GUI bundle、gio 模块就位；`rpm -V drive-native` 无差异 |
 | 子包安装冒烟 | `dnf install <dolphin.rpm>` / `<nemo.rpm>` | dolphin：**PASS**（`kf6-kio-core-libs` 被解析安装，插件落位）；nemo：**Fedora 45 官方仓库缺 `nemo-python`** → dnf 报缺失依赖（Requires 生效的证据；纯官方仓库环境该子包暂不可安装，见 §7） |
-| KDE Supplements 事务 | 容器内先装 Dolphin，再用本地仓库按名安装 `drive-native` | **PASS**：`drive-native-dolphin` 作为 `Supplements: dolphin` 自动进入事务，未拉 `nemo`/`nemo-python`/`nautilus`；卸载 `drive-native` 后 Dolphin 保留 |
+| KDE Supplements 事务 | 容器内先装 Dolphin，再用本地仓库按名安装 `drive-native` | **FAIL（预期并已更正文档）**：dnf 不会因已安装的 Dolphin 自动带入 `drive-native-dolphin`（`Supplements` 只对同一解析事务中的被补充包生效）；因此交付说明与验收都要求显式安装插件子包。未拉 `nemo`/`nemo-python`/`nautilus` 的结论仍成立 |
 | F45 插件兼容性 | F45 容器（Qt 6.11.2 / KF6 6.32.0）`QPluginLoader` 加载 F40 编译的插件 | **PASS**：`load()`、`instance()` cast 为 `KOverlayIconPlugin`、IID `org.kde.overlayicon.drivenative` 均通过；无 daemon/无总线时 `getOverlays` 返回空且不阻塞 |
 | 卸载冒烟 | `dnf remove drive-native drive-native-dolphin` | **PASS**：用户单元、GUI、gio 模块、Dolphin 插件全部移除，无 `/usr` 残留 |
 | 包体积/SHA256 | 4 个产物 + `SHA256SUMS` | 主包 **49,060,013 B** / `8ac44fc981f50cd86de47f03b745c7f16908b782b02d2ee59e64fb84a5d0c561`；dolphin **68,081 B** / `f8ee77aba4d525d4092455156611c57b167893530bed6f0a6173e0bfa93b6d21`；nautilus **10,845 B** / `1e15b9c10aae2c0a0efcd44896efd133e85950439ed212cc8cde4be1f9aba93d`；nemo **10,829 B** / `c25ef5b55a5416dc78047060b2d538f282ffb9fed2a3a075237cf81c45597080`；`sha256sum -c SHA256SUMS` 4/4 OK |

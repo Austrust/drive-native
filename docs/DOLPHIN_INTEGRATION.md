@@ -156,7 +156,7 @@ podman）、`_IMAGE`、`_CONTAINER`、`_BUILD_TYPE`、`_TESTS=ON|OFF`、`_STRIP=
 | 子包名 | `drive-native-dolphin` |
 | 文件清单 | 仅上述 `.so`（无 JSON/desktop/translations/helper 库） |
 | Requires | `kf6-kio-core-libs`（或依赖 rpm 自动生成的 `libKF6KIOCore.so.6()(64bit)`）；`drive-native`（同 EVR） |
-| Supplements | `dolphin`（KDE 用户装主包时自动带上，GNOME 环境不拉入） |
+| Supplements | `dolphin`（反向弱依赖：仅当 Dolphin 与 `drive-native-dolphin` 处于同一 dnf 解析事务、且子包在启用的软件仓库中时才可能自动带入；Dolphin 已安装后单独安装主包 RPM **不会**自动安装插件，需显式安装子包） |
 | 主包关系 | 主包仅 `Suggests: drive-native-dolphin` |
 | 图标 | 由主包 hicolor emblems 提供，子包不重复打包 |
 | staging | `scripts/stage-linux.sh`：第 3 个参数或 `DRIVE_NATIVE_DOLPHIN_PLUGIN=<abs so>`；默认探测 `$build/dolphin/libdrive_native_dolphin.so`；`DRIVE_NATIVE_REQUIRE_DOLPHIN=1` 缺插件硬失败 |
@@ -246,7 +246,7 @@ export DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus
 export XDG_RUNTIME_DIR=/run/user/1000
 OUT=~/work/dn-dolphin/out
 $OUT/tests/dolphin_overlay_harness $OUT/libdrive_native_dolphin.so \
-    --path "/home/caozijian/DriveMounts/Personal_Sync/01-项目编号登记表.md" \
+    --path "/home/user/DriveMounts/Personal_Sync/example.md" \
     --expect drive-native-local
 ```
 
@@ -259,7 +259,7 @@ podman run --rm --userns=keep-id --security-opt label=disable \
     -e DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus \
     localhost/dn-dolphin-kf6-build:fc45 \
     bash -lc "/out/tests/dolphin_overlay_harness /out/libdrive_native_dolphin.so \
-        --path /home/caozijian/DriveMounts/Personal_Sync/01-项目编号登记表.md \
+        --path /home/user/DriveMounts/Personal_Sync/example.md \
         --expect drive-native-local --wait-ms 8000"
 ```
 
@@ -271,7 +271,8 @@ podman run --rm --userns=keep-id --security-opt label=disable \
 ### 9.3 Dolphin 窗口可视化验收（主机安装 RPM 后人工执行）
 
 1. `sudo dnf install ./drive-native-0.1.0~dev20261203.1-1.*.rpm ./drive-native-dolphin-*.rpm`
-   （或主包 `Supplements: dolphin` 自动带上子包）。
+   （只安装主包不会自动带上插件：`Supplements: dolphin` 仅在 Dolphin 与插件处于同一
+   安装事务且子包在启用的仓库中时才生效，见 §6 说明）。
 2. 确认文件与依赖：
    ```bash
    rpm -qpl /usr/lib64/qt6/plugins/kf6/overlayicon/libdrive_native_dolphin.so 2>/dev/null || \
