@@ -1044,6 +1044,9 @@ fn cold_owner_uses_reliable_steps_and_commits_only_after_separate_fence() {
     let peer = Peer::standard(data.clone());
     let bridge = bridge(Store::open(dir.path()).unwrap(), &peer, "server");
     assert!(bridge.initial_pull().unwrap());
+    let queue = bridge.initialization.work.snapshot().queue.unwrap();
+    assert_eq!((queue.pending, queue.loading, queue.failed), (0, 0, 0));
+    assert_eq!((queue.nodes, queue.received), (5, 2));
     let store = bridge.store.lock().unwrap();
     assert_eq!(store.cursor().unwrap(), data.cursor);
     assert_eq!(
