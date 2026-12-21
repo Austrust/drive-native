@@ -224,6 +224,77 @@ fn kernel_random_write_shared_handles_truncate_fsync_and_recovery() {
 
 #[test]
 #[ignore = "requires ordinary Linux user and /dev/fuse; run explicitly"]
+fn kernel_truncating_open_does_not_publish_empty_upload_before_write() {
+    use std::io::Write;
+    let uid = unsafe { libc::getuid() };
+    let gid = unsafe { libc::getgid() };
+    assert_ne!(uid, 0);
+    let d = tempfile::tempdir().unwrap();
+    let mount = d.path().join("mount");
+    std::fs::create_dir(&mount).unwrap();
+    let state = d.path().join("state");
+    let mut s = Store::open(&state).unwrap();
+    s.install_remote_snapshot(&[node("root", 0, "1"), node("a", 6, "1")], "1", "server")
+        .unwrap();
+    s.publish_download(
+        &DownloadTicket {
+            id: "a".into(),
+            version: "1".into(),
+        },
+        b"abcdef",
+        &sha256(b"abcdef"),
+    )
+    .unwrap();
+    let s = Arc::new(drive_core::SharedStore::new(s));
+    let fs = drive_fs::CacheFilesystem::new(s.clone(), "root", uid, gid)
+        .unwrap()
+        .with_writes_enabled();
+    let session = fuser::spawn_mount2(
+        fs,
+        &mount,
+        &[
+            fuser::MountOption::RW,
+            fuser::MountOption::DefaultPermissions,
+            fuser::MountOption::NoDev,
+            fuser::MountOption::NoSuid,
+        ],
+    )
+    .unwrap();
+    let path = mount.join("A.doc");
+    let mut f = std::fs::OpenOptions::new().write(true).truncate(true).open(&path).unwrap();
+    assert_eq!(s.lock().unwrap().pending_operations().unwrap(), 0,
+               "O_TRUNC alone must not queue a zero-byte upload before the write");
+    // Shell redirection closes the original fd after dup2, before the
+    // command has written any bytes to the still-open descriptor.
+    drop(f.try_clone().unwrap());
+    assert_eq!(s.lock().unwrap().pending_operations().unwrap(), 0,
+               "duplicate flush must not publish an empty version");
+    f.write_all(b"replacement").unwrap();
+    f.sync_all().unwrap();
+    drop(f);
+    assert_eq!(std::fs::read(&path).unwrap(), b"replacement");
+    assert_eq!(s.lock().unwrap().pending_operations().unwrap(), 1);
+    // Intentionally empty replacements still publish on final release.
+    let before = s.lock().unwrap().draft_write_stats().checkpoints;
+    drop(std::fs::OpenOptions::new().write(true).truncate(true).open(&path).unwrap());
+    for _ in 0..200 {
+        if s.lock().unwrap().draft_write_stats().checkpoints > before { break; }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    assert_eq!(s.lock().unwrap().draft_write_stats().checkpoints, before + 1);
+    assert!(std::fs::read(&path).unwrap().is_empty());
+    // Explicit fsync must also commit before the handle is released.
+    std::fs::write(&path, b"nonempty").unwrap();
+    let empty = std::fs::OpenOptions::new().write(true).truncate(true).open(&path).unwrap();
+    let before = s.lock().unwrap().draft_write_stats().checkpoints;
+    empty.sync_all().unwrap();
+    assert_eq!(s.lock().unwrap().draft_write_stats().checkpoints, before + 1);
+    drop(empty);
+    session.join();
+}
+
+#[test]
+#[ignore = "requires ordinary Linux user and /dev/fuse; run explicitly"]
 fn kernel_unlink_open_handles_same_name_recreate_and_offline_missing_guard() {
     use std::{io::Write, os::unix::fs::MetadataExt};
     let uid = unsafe { libc::getuid() };

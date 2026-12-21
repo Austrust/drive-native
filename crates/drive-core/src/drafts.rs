@@ -109,6 +109,10 @@ impl Drop for DraftHandle {
     }
 }
 impl DraftHandle {
+    /// Persist dirty bytes without publishing an upload on an intermediate close.
+    pub fn sync_working_file(&self) -> std::io::Result<()> {
+        self.file.sync_all()
+    }
     pub fn read_at(&self, out: &mut [u8], offset: u64) -> std::io::Result<usize> {
         self.file.read_at(out, offset)
     }

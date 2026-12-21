@@ -302,14 +302,22 @@ impl Drop for ReleaseCleanup {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum SyncKind {
+    Flush,
+    Fsync,
+    Release,
+}
+
 pub(super) fn sync(
     fs: &mut CacheFilesystem,
     ino: u64,
     fh: u64,
-    release: bool,
+    kind: SyncKind,
     reply: ReplyEmpty,
     deadline: request::RequestDeadline,
 ) {
+    let release = kind == SyncKind::Release;
     let route = sync_route(&mut fs.handles.lock().unwrap(), ino, fh, release);
     match route {
         SyncRoute::Immutable(None) => {
@@ -358,6 +366,17 @@ pub(super) fn sync(
         };
         let result = match snapshot {
             Some((flags, OpenContent::Draft(d))) if flags & libc::O_ACCMODE != libc::O_RDONLY => {
+                // FLUSH also arrives on close(dup(fd)), e.g. a shell
+                // setting up redirection before its first write. Persist the
+                // working file, but defer an empty O_TRUNC publication until
+                // explicit fsync or final release. Both still checkpoint.
+                if kind == SyncKind::Flush && flags & libc::O_TRUNC != 0 && matches!(d.size(), Ok(0)) {
+                    match d.sync_working_file() {
+                        Ok(()) => reply.ok(),
+                        Err(e) => reply.error(e.raw_os_error().unwrap_or(libc::EIO)),
+                    }
+                    return;
+                }
                 let total = diagnostics::span(diagnostics::Stage::CheckpointTotal);
                 // The working-file fsync runs outside the store lock; only the
                 // snapshot copy and the draft-row advance stay inside it.
