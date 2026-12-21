@@ -240,6 +240,16 @@ impl SharedStore {
         let guard = self.projection.try_read().ok()?;
         Some(ProjectionReadGuard { _guard: guard, state: self.projection_state() })
     }
+    /// Copy the last verified writer-local TEMP watermark. Neither lock
+    /// survives this nonblocking observation. A WAL reader must recheck the
+    /// projection generation under a fresh lease before publishing its scan.
+    pub fn namespace_observation(&self) -> Option<(CommitState, NamespaceWatermark)> {
+        let lease = self.try_projection_read()?;
+        let state = lease.state();
+        if !state.verified { return None; }
+        let watermark = self.inner.try_lock().ok()?.namespace.clone()?;
+        Some((state, watermark))
+    }
     pub fn take_notifications(&self) -> Result<CommitNotifications, AlreadySubscribed> {
         let mut receiver = self.receiver.lock().unwrap_or_else(PoisonError::into_inner);
         receiver

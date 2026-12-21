@@ -166,7 +166,7 @@ impl NamespaceIndex {
         Self::build_with_budget(store, Budget::default())
     }
     fn build_with_budget(store: &Store, budget: Budget) -> Result<Self> {
-        let snapshot = load(store, 0, budget)?;
+        let snapshot = load(store, 0, budget, store.namespace_watermark()?, None)?;
         Ok(Self { inner: Arc::new(Inner {
             snapshot: RwLock::new(Arc::new(snapshot)),
             invalidation: AtomicU64::new(0), builder: Mutex::new(()), retry: Mutex::new(None),
@@ -228,12 +228,20 @@ impl NamespaceIndex {
     /// out of the current epoch; later calls retry it explicitly instead of
     /// settling on an unrecoverable empty generation.
     pub fn ensure_fresh(&self, store: &Store) -> RefreshOutcome {
+        self.refresh_at(store, store.namespace_watermark(), None)
+    }
+    /// WAL observers lack the writer's TEMP journal. The binding supplying
+    /// this watermark must reject a changed generation before serving hits.
+    pub fn refresh_observed(&self, reader: &Store, watermark: NamespaceWatermark, owner: &crate::SharedStore) -> RefreshOutcome {
+        self.refresh_at(reader, Ok(watermark), Some(owner))
+    }
+    fn refresh_at(&self, store: &Store, observed: Result<NamespaceWatermark>, owner: Option<&crate::SharedStore>) -> RefreshOutcome {
         let Ok(_builder) = self.inner.builder.try_lock() else {
             // Another rebuild is in progress or poisoned. Never wait behind
             // a large namespace load in a FUSE request.
             return RefreshOutcome::Degraded;
         };
-        let watermark = match store.namespace_watermark() {
+        let watermark = match observed {
             Ok(watermark) => watermark,
             Err(_) => {
                 // An unconfirmed boundary is a transient read failure: do not
@@ -256,7 +264,7 @@ impl NamespaceIndex {
         self.invalidate(InvalidateHint::All);
         let epoch = self.inner.invalidation.load(Ordering::Acquire);
         if epoch == u64::MAX { return RefreshOutcome::Degraded; }
-        match load(store, epoch, Budget::default()) {
+        match load(store, epoch, Budget::default(), watermark, owner) {
             Ok(snapshot) => {
                 let degraded = snapshot.degraded;
                 let Ok(mut destination) = self.inner.snapshot.write() else {
@@ -300,9 +308,8 @@ impl NamespaceIndex {
 fn budget_error() -> Error {
     Error::Io(std::io::Error::from_raw_os_error(libc::ENOMEM))
 }
-fn load(store: &Store, epoch: u64, budget: Budget) -> Result<Snapshot> {
+fn load(store: &Store, epoch: u64, budget: Budget, watermark: NamespaceWatermark, owner: Option<&crate::SharedStore>) -> Result<Snapshot> {
     let start = Instant::now();
-    let watermark = store.namespace_watermark()?;
     let revision = watermark.journal.sequence;
     // The transaction covers all joins and ACL/shadow membership. It is read
     // only: unlike posix_lookup/directory_snapshot, no inode is allocated.
@@ -447,7 +454,11 @@ fn load(store: &Store, epoch: u64, budget: Budget) -> Result<Snapshot> {
         }));
     }
     transaction.commit()?;
-    if store.namespace_watermark()? != watermark {
+    let unchanged = match owner {
+        Some(writer) => writer.namespace_observation().is_some_and(|(_, current)| current == watermark),
+        None => store.namespace_watermark()? == watermark,
+    };
+    if !unchanged {
         return Err(Error::State("namespace changed during index build".into()));
     }
     if start.elapsed() > budget.duration {

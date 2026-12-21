@@ -161,3 +161,35 @@ fn read_only_open_bookkeeping_keeps_the_namespace_generation_current() {
     assert!(binding.index.lookup(1, "added").unwrap().directory);
     drop(lease);
 }
+
+#[test]
+fn refresh_does_not_need_an_exclusive_store_lease() {
+    let (_temp, store, binding, notify) = fixture();
+    store.lock().unwrap().create_local_directory("root", "new-dir", 0o755).unwrap();
+    assert!(store.lock().unwrap().posix_lookup_by_inode(1, "new-dir").unwrap().directory);
+    let other_reader = store.try_projection_read().unwrap();
+    binding.refresh(&store);
+    drop(other_reader);
+    let _lease = binding.lease(&store, &notify).expect("publish while another reader is active");
+    assert!(binding.index.lookup(1, "new-dir").unwrap().directory);
+}
+
+#[test]
+fn reader_cannot_publish_a_scan_with_a_stale_writer_watermark() {
+    let (_temp, store, binding, notify) = fixture();
+    let (_, old) = store.namespace_observation().unwrap();
+    let reader = store.read_only().unwrap();
+    binding.index.invalidate(drive_core::namespace_index::InvalidateHint::All);
+
+    // The writer advances after the observer sampled its TEMP journal.
+    store.lock().unwrap().create_local_directory("root", "added", 0o755).unwrap();
+    assert!(store.lock().unwrap().posix_lookup_by_inode(1, "added").unwrap().directory);
+    assert_eq!(
+        binding.index.refresh_observed(&reader, old, &store),
+        RefreshOutcome::Degraded,
+    );
+    assert!(binding.lease(&store, &notify).is_none());
+    binding.refresh(&store);
+    let _lease = binding.lease(&store, &notify).unwrap();
+    assert!(binding.index.lookup(1, "added").unwrap().directory);
+}
