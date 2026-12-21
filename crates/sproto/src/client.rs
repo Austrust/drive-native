@@ -151,7 +151,7 @@ impl From<usize> for MaxChannels {
 
 impl Client {
     /// Connect to a Synology Drive server and authenticate.
-    #[tracing::instrument(skip_all, fields(host = %config.host, port = config.port.0))]
+    #[tracing::instrument(skip_all)]
     pub async fn connect(config: Config) -> Result<Self> {
         let device_uuid = config
             .device_uuid

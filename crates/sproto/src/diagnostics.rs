@@ -101,6 +101,12 @@ pub struct RequestSample {
     /// Positive decrypted-transport reads below BufReader, including read-ahead.
     /// Buffered consumption, empty reads and EOF do not increment this count.
     pub positive_read_count: u64,
+    /// Only for the first request on a fresh TLS channel. Setup precedes the request.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tls_to_first_send_us: Option<u64>,
+    /// First TLS application send start to first positive decrypted read.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub send_to_first_byte_us: Option<u64>,
     /// Relative to request start (including send), not wall clock or parser progress.
     pub first_byte_us: Option<u64>,
     pub last_byte_us: Option<u64>,
@@ -127,6 +133,15 @@ pub struct RequestTotals {
 }
 impl RequestSample {
     fn valid_progress(&self) -> bool {
+        match (
+            self.tls_to_first_send_us,
+            self.first_byte_us,
+            self.send_to_first_byte_us,
+        ) {
+            (Some(_), Some(first), Some(delay)) if delay <= first => {}
+            (None, _, None) | (Some(_), None, None) => {}
+            _ => return false,
+        }
         if self.positive_read_count == 0 {
             return self.received_bytes == 0
                 && self.first_byte_us.is_none()
@@ -417,6 +432,7 @@ impl Capture {
 struct RequestContext {
     sample: Arc<Mutex<RequestSample>>,
     started: Instant,
+    first_send_us: std::cell::Cell<Option<u64>>,
 }
 tokio::task_local! { static CAPTURE: Capture; static REQUEST: RequestContext; }
 pub async fn scope<F: Future>(capture: Capture, future: F) -> F::Output {
@@ -528,6 +544,8 @@ where
         decode_active_poll_us: 0,
         received_bytes: 0,
         positive_read_count: 0,
+        tls_to_first_send_us: None,
+        send_to_first_byte_us: None,
         first_byte_us: None,
         last_byte_us: None,
         frames: 0,
@@ -541,7 +559,14 @@ where
         outcome: RequestOutcome::Cancelled,
     };
     let result = REQUEST
-        .scope(RequestContext { sample, started }, future)
+        .scope(
+            RequestContext {
+                sample,
+                started,
+                first_send_us: std::cell::Cell::new(None),
+            },
+            future,
+        )
         .await;
     guard.outcome = RequestOutcome::of(&result);
     result
@@ -606,6 +631,12 @@ pub(crate) async fn decode<F: Future>(future: F) -> F::Output {
     })
     .await
 }
+pub(crate) fn tls_first_send(completed: Instant) {
+    let _ = REQUEST.try_with(|context| {
+        context.first_send_us.set(Some(micros(context.started)));
+        context.sample.lock().unwrap().tls_to_first_send_us = Some(micros(completed));
+    });
+}
 pub(crate) fn received(bytes: usize) {
     if bytes == 0 {
         return;
@@ -615,6 +646,9 @@ pub(crate) fn received(bytes: usize) {
         let mut s = context.sample.lock().unwrap();
         s.received_bytes = s.received_bytes.saturating_add(bytes as u64);
         s.positive_read_count = s.positive_read_count.saturating_add(1);
+        if let Some(sent) = context.first_send_us.take() {
+            s.send_to_first_byte_us = Some(at.saturating_sub(sent));
+        }
         s.first_byte_us.get_or_insert(at);
         s.last_byte_us = Some(at);
     });
