@@ -3,7 +3,9 @@ import unittest
 from unittest.mock import patch
 
 from PySide6.QtCore import QObject, Signal, QCoreApplication, QEvent
+from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication
+from drive_native_gui.bus import StatusEvent
 from drive_native_gui.window import MainWindow
 
 app = QApplication.instance() or QApplication([])
@@ -94,6 +96,7 @@ class LazyGuiTests(unittest.TestCase):
 class PagedBus(QObject):
     """In-memory bus with a 2560-entry static directory and holdable pages."""
     changed = Signal()
+    changed2 = Signal(object)
     progress_changed = Signal()
     availability = Signal(bool)
     owner = ':1.synthetic'
@@ -108,13 +111,21 @@ class PagedBus(QObject):
         self.preview_only = False
         self.preview_generation = None
         self.directory_state = 'received'
+        self.overview_fields = {}
+        self.hold_overviews = False
+        self.overview_waiting = []
 
     def call(self, method, args=(), callback=None):
         self.calls.append((method, list(args)))
         if method == 'GetOverview':
-            callback({'connection': 'online', 'pending_operations': 0,
-                      'task_id': 'task-a', 'mount': '/tmp/synthetic-page-mount',
-                      'mounted': True}, None)
+            payload = {'connection': 'online', 'pending_operations': 0,
+                       'task_id': 'task-a', 'mount': '/tmp/synthetic-page-mount',
+                       'mounted': True}
+            payload.update(self.overview_fields)
+            if self.hold_overviews:
+                self.overview_waiting.append((payload, callback))
+            else:
+                callback(payload, None)
         elif method == 'GetInitialization':
             callback({'task_id': 'task-a', 'initialization': {'active': False}}, None)
         elif method == 'GetDirectory':
@@ -226,6 +237,28 @@ class ListingPaginationTests(unittest.TestCase):
         self.window.load_more()
         app.processEvents()
         self.settle()
+
+    def arm_status(self, revision=7):
+        self.window.status2_seen = True
+        self.window.status_epoch = 'e1'
+        self.window.status_revision = revision
+
+    @staticmethod
+    def status_event(*, from_revision=7, to_revision=7, epoch='e1', reset=False,
+                     overview_changed=True, changes=None, truncated=False,
+                     invalid=False):
+        return StatusEvent(from_revision, to_revision, epoch, reset,
+                           overview_changed, changes or [], truncated, invalid)
+
+    def emit_overview_event(self, event):
+        self.window.last_overview_at = 0.0
+        self.bus.changed2.emit(event)
+        QTest.qWait(30)
+
+    def pending_overview(self):
+        self.assertEqual(len(self.bus.overview_waiting), 1,
+                         'expected exactly one held GetOverview')
+        return self.bus.overview_waiting.pop(0)
 
     # --- the issue #93 trajectory --------------------------------------
     def test_static_directory_ten_screens_use_ten_requests(self):
@@ -414,6 +447,197 @@ class ListingPaginationTests(unittest.TestCase):
         patched = [row for row in self.window.rows
                    if row['path'] == first['path']][0]
         self.assertEqual(patched['status'], 'needs_attention')
+
+    # --- issue #110: progress-only overview refreshes stay cards-only ------
+    def test_progress_only_refresh_keeps_loaded_one_five_ten_screens(self):
+        self.open_files()
+        self.arm_status()
+        self.bus.overview_fields = {'pending_operations': 4}
+
+        def progress_update(expected_rows):
+            before_dirs = self.bus.directory_offsets()
+            before_overviews = self.window.overview_queries
+            before_overview_calls = sum(
+                1 for method, _args in self.bus.calls
+                if method == 'GetOverview')
+            self.emit_overview_event(self.status_event())
+            self.assertEqual(self.bus.directory_offsets(), before_dirs,
+                             'a progress-only overview must not issue GetDirectory')
+            self.assertEqual(
+                sum(1 for method, _args in self.bus.calls
+                    if method == 'GetOverview'),
+                before_overview_calls + 1)
+            self.assertEqual(
+                self.window.overview_queries, before_overviews + 1,
+                'the overview cards must still be refreshed (#53)')
+            self.assertEqual(len(self.window.rows), expected_rows)
+            self.assertFalse(self.window.loading)
+            self.assertFalse(self.window._directory_loading)
+            self.assertIn('4 项等待同步', self.window.sync_value.text())
+
+        progress_update(256)
+        for _ in range(4):
+            self.click_load_more()
+        self.assertEqual(self.bus.directory_offsets(),
+                         [0, 256, 512, 768, 1024])
+        self.assertEqual(len(self.window.rows), 1280)
+
+        progress_update(1280)
+        for _ in range(5):
+            self.click_load_more()
+        expected = [0, 256, 512, 768, 1024, 1280, 1536, 1792, 2048, 2304]
+        self.assertEqual(self.bus.directory_offsets(), expected)
+        self.assertEqual(len(self.window.rows), 2560)
+        self.assertTrue(self.window.more.isHidden())
+
+        progress_update(2560)
+        self.assertEqual(self.bus.directory_offsets(), expected)
+        self.assertEqual(self.window.directory_queries, 10)
+        self.assertEqual(self.entries_served, 2560)
+
+    def test_semantic_overview_changed_still_reloads_confirmed_listing(self):
+        self.open_files()
+        self.click_load_more()
+        self.arm_status()
+        self.bus.calls.clear()
+        self.emit_overview_event(self.status_event(from_revision=7, to_revision=8))
+        self.assertEqual(
+            [m for m, _ in self.bus.calls].count('GetOverview'), 1)
+        self.assertEqual(self.bus.pending_directory()[0][1], ['/Lab', 0])
+        self.settle()
+        self.assertEqual(self.bus.directory_offsets(), [0, 256])
+        self.assertEqual(len(self.window.rows), 512)
+
+    def test_overview_changed_with_changes_keeps_conservative_reload(self):
+        self.open_files()
+        self.click_load_more()
+        self.arm_status()
+        self.bus.calls.clear()
+        event = self.status_event(
+            from_revision=7, to_revision=8,
+            changes=[{'path': '/Lab', 'directory': True, 'kind': 'subtree'}])
+        self.emit_overview_event(event)
+        self.assertEqual(
+            [m for m, _ in self.bus.calls].count('GetOverview'), 1)
+        self.assertEqual(self.bus.pending_directory()[0][1], ['/Lab', 0])
+        self.settle()
+        self.assertEqual(self.bus.directory_offsets(), [0, 256])
+        self.assertEqual(len(self.window.rows), 512)
+
+    def test_explicit_reload_wins_over_pending_progress_only_refresh(self):
+        self.open_files()
+        self.click_load_more()
+        self.arm_status()
+        self.bus.calls.clear()
+        self.window.last_overview_at = 0.0
+        self.bus.changed2.emit(self.status_event())
+        self.bus.changed2.emit(self.status_event(from_revision=7, to_revision=8))
+        QTest.qWait(30)
+        self.assertEqual(
+            [m for m, _ in self.bus.calls].count('GetOverview'), 1)
+        self.assertEqual(self.bus.pending_directory()[0][1], ['/Lab', 0])
+        self.settle()
+        self.assertEqual(self.bus.directory_offsets(), [0, 256])
+        self.assertEqual(len(self.window.rows), 512)
+
+    def test_explicit_refresh_during_inflight_progress_overview_reloads(self):
+        self.open_files()
+        self.click_load_more()
+        self.arm_status()
+        self.bus.calls.clear()
+        self.bus.hold_overviews = True
+        self.emit_overview_event(self.status_event())
+        payload, callback = self.pending_overview()
+        self.assertTrue(self.window.loading)
+        self.window.refresh()
+        self.assertTrue(self.window._pending_reload)
+        self.assertNotIn('GetDirectory', [m for m, _ in self.bus.calls])
+        self.bus.hold_overviews = False
+        callback(payload, None)
+        app.processEvents()
+        self.assertEqual(self.bus.pending_directory()[0][1], ['/Lab', 0])
+        self.settle()
+        self.assertEqual(self.bus.directory_offsets(), [0, 256])
+        self.assertEqual(len(self.window.rows), 512)
+        self.assertFalse(self.window.loading)
+        self.assertFalse(self.window._directory_loading)
+        self.window.refresh_timer.stop()
+
+    def test_slow_progress_overview_reply_does_not_reload_old_directory(self):
+        self.open_files()
+        self.click_load_more()
+        self.arm_status()
+        self.bus.calls.clear()
+        self.bus.hold_overviews = True
+        self.emit_overview_event(self.status_event())
+        payload, callback = self.pending_overview()
+        self.window.navigate('/Other')
+        self.bus.hold_overviews = False
+        callback(payload, None)
+        app.processEvents()
+        self.assertEqual(self.bus.pending_directory()[0][1], ['/Other', 0])
+        self.settle()
+        directory_args = [args for method, args in self.bus.calls
+                          if method == 'GetDirectory']
+        self.assertEqual(directory_args, [['/Other', 0]])
+        self.assertEqual(len(self.window.rows), 256)
+        self.assertTrue(all(row['path'].startswith('/Other/')
+                            for row in self.window.rows))
+        self.assertFalse(self.window.loading)
+        self.window.refresh_timer.stop()
+
+    def test_progress_only_refresh_falls_back_when_connection_changes(self):
+        self.open_files()
+        self.arm_status()
+        self.bus.overview_fields = {'connection': 'paused'}
+        self.bus.calls.clear()
+        self.emit_overview_event(self.status_event())
+        self.assertIn('GetDirectory', [m for m, _ in self.bus.calls])
+        self.settle()
+        self.assertEqual(self.bus.directory_offsets(), [0])
+        self.assertEqual(len(self.window.rows), 256)
+
+    def test_progress_only_refresh_does_not_skip_preview_listing(self):
+        self.bus.preview_only = True
+        self.bus.preview_generation = 'pv-gen-1'
+        self.bus.cookie = 'pv1:preview-one'
+        self.bus.overview_fields = {'preview_only': True}
+        self.open_files()
+        self.arm_status()
+        self.bus.calls.clear()
+        self.emit_overview_event(self.status_event())
+        self.assertIn('GetDirectory', [m for m, _ in self.bus.calls])
+        self.settle()
+        self.assertEqual(self.bus.directory_offsets(), [0])
+        self.assertEqual(self.window.page_snapshot['cookie'], 'pv1:preview-one')
+
+    def test_progress_only_refresh_reloads_after_owner_replacement(self):
+        self.open_files()
+        self.arm_status()
+        self.bus.owner = ':1.replacement'
+        self.bus.generation += 1
+        self.bus.calls.clear()
+        self.emit_overview_event(self.status_event())
+        self.assertIn('GetDirectory', [m for m, _ in self.bus.calls])
+        self.settle()
+        self.assertEqual(self.bus.directory_offsets(), [0])
+        self.assertEqual(len(self.window.rows), 256)
+
+    def test_membership_refresh_waits_for_inflight_work_and_rereads(self):
+        self.open_files()
+        self.arm_status()
+        self.window.loading = True
+        self.window._membership_again = True
+        self.window._refresh_membership()
+        self.assertTrue(self.window._membership_again)
+        self.assertTrue(self.window.membership_timer.isActive())
+        self.window.loading = False
+        QTest.qWait(350)
+        self.assertGreaterEqual(self.window.membership_refreshes, 1)
+        self.assertEqual(self.bus.pending_directory()[0][1], ['/Lab', 0])
+        self.settle()
+        self.assertEqual(self.bus.directory_offsets(), [0, 0])
+        self.assertFalse(self.window._membership_again)
 
 
 if __name__ == '__main__':

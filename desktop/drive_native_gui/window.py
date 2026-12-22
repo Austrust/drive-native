@@ -239,6 +239,12 @@ class MainWindow(QMainWindow):
         self.filter_row_updates = 0
         self.last_overview_at = 0.0
         self._directory_loading = False
+        # Issue #110: only a strict progress-only overview refresh may update
+        # the cards without rereading a confirmed listing.  Explicit reload
+        # requests are merged into `_pending_reload` (a progress-only signal
+        # never cancels one); `_listing_ready` marks a completed offset-0 read.
+        self._pending_reload = False
+        self._listing_ready = False
         self._dir_icon = None
         self._file_icon = None
         # #31 revisioned change-set consumer: a StatusChanged2 storm patches the
@@ -506,7 +512,7 @@ class MainWindow(QMainWindow):
         self.refresh_timer = QTimer(self)
         self.refresh_timer.setSingleShot(True)
         self.refresh_timer.setInterval(int(OVERVIEW_SIGNAL_INTERVAL * 1000))
-        self.refresh_timer.timeout.connect(self.refresh)
+        self.refresh_timer.timeout.connect(self._scheduled_refresh)
         self.bus.changed.connect(self._legacy_status_changed)
         if hasattr(self.bus, "changed2"):
             self.bus.changed2.connect(self.received_status2)
@@ -793,6 +799,7 @@ class MainWindow(QMainWindow):
 
     def offline_ui(self):
         self.overview = {}
+        self._listing_ready = False
         self.upload_block_label.hide()
         self.upload_block_action.hide()
         if self.issues_dialog is not None:
@@ -915,9 +922,11 @@ class MainWindow(QMainWindow):
             self.connection_value.setText("后台已停止")
         self.schedule_refresh()
 
-    def schedule_refresh(self):
+    def schedule_refresh(self, reload_listing=True):
         if not self.isVisible():
             return
+        if reload_listing:
+            self._pending_reload = True
         if self.loading:
             self.refresh_again = True
             return
@@ -925,22 +934,43 @@ class MainWindow(QMainWindow):
             return
         # Coalesce signal bursts into at most one GetOverview per second while
         # keeping the first signal prompt (issue #29). Direct refresh() calls
-        # (buttons, first show, tests) are intentionally not throttled.
+        # (buttons, first show, tests) are intentionally not throttled.  An
+        # explicit reload request merged into the same call always wins over a
+        # progress-only request (issue #110).
         elapsed = time.monotonic() - self.last_overview_at
         delay = max(0, int((OVERVIEW_SIGNAL_INTERVAL - elapsed) * 1000))
         self.refresh_timer.start(delay)
 
-    def refresh(self):
+    def _scheduled_refresh(self):
         if not self.isVisible():
             return
         if self.loading:
             self.refresh_again = True
             return
+        self._start_refresh()
+
+    def refresh(self):
+        if not self.isVisible():
+            return
+        if self.loading:
+            self._pending_reload = True
+            self.refresh_again = True
+            return
+        self._pending_reload = True
+        self._start_refresh()
+
+    def _start_refresh(self):
+        reload_listing = self._pending_reload
+        self._pending_reload = False
         self.loading = True
         self.last_overview_at = time.monotonic()
         self.overview_queries += 1
         self.refresh_progress()
-        self.bus.call("GetOverview", callback=self.received_overview)
+        self.bus.call(
+            "GetOverview",
+            callback=lambda data, error: self.received_overview(
+                data, error, reload_listing=reload_listing),
+        )
 
     def _legacy_status_changed(self):
         # A daemon without StatusChanged2 only has the unversioned signal; the
@@ -968,8 +998,22 @@ class MainWindow(QMainWindow):
         full = event.discontinuous(self.status_epoch, self.status_revision)
         self.status_epoch = event.epoch or None
         self.status_revision = event.to_revision
-        if full or event.overview_changed:
+        if full:
             self.schedule_refresh()
+            return
+        if event.overview_changed:
+            # Issue #110: only the strict progress-only shape (same semantic
+            # revision, no reset/gap/truncation and no path changes) may update
+            # the overview cards without rereading the confirmed listing.
+            # Every other overview signal keeps the conservative full reload.
+            progress_only = (
+                event.from_revision == event.to_revision
+                and not event.changes
+                and not event.reset
+                and not event.truncated
+                and not event.invalid
+            )
+            self.schedule_refresh(reload_listing=not progress_only)
             return
         if (not self.isVisible() or not self.files_button.isChecked()
                 or self.loading or self._directory_loading or not self.rows
@@ -1033,10 +1077,18 @@ class MainWindow(QMainWindow):
         self.membership_timer.start()
 
     def _refresh_membership(self):
-        self._membership_again = False
-        if (not self.isVisible() or not self.files_button.isChecked()
-                or self._directory_loading or self.loading):
+        if not self.isVisible() or not self.files_button.isChecked():
+            self._membership_again = False
             return
+        if self._directory_loading or self.loading:
+            # Keep the membership invalidation pending instead of dropping it:
+            # a progress-only overview may finish without rereading the listing
+            # (issue #110).  The timer retries once the in-flight work settles.
+            self._listing_ready = False
+            if not self.membership_timer.isActive():
+                self.membership_timer.start()
+            return
+        self._membership_again = False
         self.membership_refreshes += 1
         self.request_page(self.folder, self.view_generation, 0)
 
@@ -1205,9 +1257,46 @@ class MainWindow(QMainWindow):
             if card.text():
                 card.setToolTip("状态可能过期（上次确认）")
 
-    def received_overview(self, data, error):
+    def _can_skip_listing_reload(self, data, previous):
+        """True only when a strict progress-only overview may leave a confirmed
+        directory listing untouched (issue #110).
+
+        Any identity/preview/connection mismatch, an unconfirmed listing, or a
+        pending membership refresh keeps the conservative offset-0 reread.
+        """
+        if self._directory_loading or not self._listing_ready:
+            return False
+        if self._membership_again or self.membership_timer.isActive():
+            return False
+        profile = self.profile or {}
+        task = profile.get("task_id")
+        mount = profile.get("mount")
+        if not task or not mount:
+            return False
+        snapshot = self._valid_page_snapshot()
+        if snapshot is None:
+            return False
+        page_identity = snapshot.get("page_identity")
+        if (not isinstance(page_identity, tuple) or not page_identity
+                or page_identity[0] is not False):
+            return False
+        for state in (previous, data):
+            if not isinstance(state, dict):
+                return False
+            if state.get("task_id") != task or state.get("mount") != mount:
+                return False
+            if state.get("mounted") is not True:
+                return False
+            if state.get("preview_only") is True:
+                return False
+            if state.get("connection") != "online":
+                return False
+        return True
+
+    def received_overview(self, data, error, reload_listing=True):
         if error:
             self.loading = False
+            self._listing_ready = False
             if not self.bus.owner:
                 self.offline_ui()
             else:
@@ -1219,6 +1308,7 @@ class MainWindow(QMainWindow):
                 self.ready.emit()
             self.followup_refresh()
             return
+        previous = self.overview
         self.overview = data
         self.permission_label.setText(permission_text(data))
         self.permission_settings.setEnabled("write_policy_revision" in data)
@@ -1288,7 +1378,22 @@ class MainWindow(QMainWindow):
             # Keep the current page accumulator until the replacement offset-0
             # reply arrives; clearing it here dropped rows that the first page
             # of a multi-page directory had already appended (issue #29).
-            if not self._directory_loading:
+            if self._directory_loading:
+                if reload_listing:
+                    # An explicit reload arrived while a page traversal was in
+                    # flight.  Keep it pending so follow-up work after the page
+                    # replies still rereads the shown range (issue #110).
+                    self._pending_reload = True
+                    self.refresh_again = True
+            elif (not reload_listing and not self._pending_reload
+                  and self._can_skip_listing_reload(data, previous)):
+                # Strict progress-only update: cards are fresh while the
+                # confirmed listing stays untouched (issue #110).
+                self.loading = False
+                self.ready.emit()
+                self.followup_refresh()
+            else:
+                self._pending_reload = False
                 self.request_page(self.folder, self.view_generation, 0)
         else:
             self.loading = False
@@ -1369,6 +1474,8 @@ class MainWindow(QMainWindow):
     def request_page(self, path, generation, offset, *, append=False):
         self.directory_queries += 1
         self._directory_loading = True
+        if offset == 0 and not append:
+            self._listing_ready = False
         self._directory_sequence += 1
         self._directory_inflight = self._directory_sequence
         profile = self.profile or {}
@@ -1414,21 +1521,25 @@ class MainWindow(QMainWindow):
                 self._directory_loading = False
                 self.loading = False
                 self.page_snapshot = None
+                self._listing_ready = False
                 self.schedule_refresh()
                 return
             append = identity["append"]
         self._directory_loading = False
         if not self.isVisible() or not self.files_button.isChecked():
             self.loading = False
+            self._listing_ready = False
             self.followup_refresh()
             return
         if path != self.folder or generation != self.view_generation:
             self.loading = False
             self.page_snapshot = None
+            self._listing_ready = False
             self.schedule_refresh()
             return
         if error:
             self.loading = False
+            self._listing_ready = False
             self.show_error("无法读取本地文件列表。")
             self.followup_refresh()
             return
@@ -1440,6 +1551,7 @@ class MainWindow(QMainWindow):
             self.rows = []
             self.page_snapshot = None
             self.page_chain_cookie = None
+            self._listing_ready = False
             self.render_rows()
             self.more.hide()
             self.detail.setText("该目录暂时没有访问权限。" if data.get("directory_state") == "denied"
@@ -1520,6 +1632,7 @@ class MainWindow(QMainWindow):
                 f"{sum(bool(r.get('offline_available')) for r in self.rows)} / {len(self.rows)}"
             )
         self._store_page_snapshot(next_offset, data["total"], page_token, cookie)
+        self._listing_ready = True
         self.breadcrumb.setText(self.files_title.text() + ("/" + self.folder if self.folder else ""))
         self.up.setEnabled(bool(self.folder))
         self.ready.emit()
@@ -1566,6 +1679,7 @@ class MainWindow(QMainWindow):
         self.page_snapshot = None
         self.page_chain_cookie = None
         self.page_rows = []
+        self._listing_ready = False
         self._directory_loading = False
         self.request_page(self.folder, self.view_generation, 0)
 
@@ -1575,6 +1689,7 @@ class MainWindow(QMainWindow):
         self.rows = []
         self.page_snapshot = None
         self.page_chain_cookie = None
+        self._listing_ready = False
         self.render_rows()
         self.more.hide()
         self.detail.setText(message)
@@ -1586,7 +1701,9 @@ class MainWindow(QMainWindow):
     def followup_refresh(self):
         if self.refresh_again:
             self.refresh_again = False
-            self.schedule_refresh()
+            # Explicit reload intent was recorded in `_pending_reload`; a
+            # progress-only follow-up must not overwrite it (issue #110).
+            self.schedule_refresh(reload_listing=False)
 
     def render_rows(self):
         # Keep item identities while status signals arrive. Rebuilding the tree

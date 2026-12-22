@@ -285,6 +285,45 @@ class WindowStateTests(unittest.TestCase):
         self.window.status_revision = 7
         return lab
 
+    def load_listing(self):
+        """Load one confirmed page through overview -> GetDirectory."""
+        lab = '/tmp/synthetic/Lab'
+        rows = [
+            {'id': 'node-a', 'path': lab + '/a.txt', 'status': 'online_only',
+             'directory': False, 'offline_available': False},
+            {'id': 'node-b', 'path': lab + '/b.txt', 'status': 'online_only',
+             'directory': False, 'offline_available': False},
+        ]
+        self.window.folder = lab
+        self.window.files_button.setChecked(True)
+        app.processEvents()
+        self.window.loading = False
+        self.window._directory_loading = False
+        self.window.refresh_again = False
+        self.window._pending_reload = False
+        self.window.refresh_timer.stop()
+        self.bus.waiting.clear()
+        self.bus.calls.clear()
+        self.window.refresh()
+        overview_cb = next(cb for method, cb in self.bus.waiting
+                           if method == 'GetOverview')
+        self.bus.waiting.clear()
+        overview_cb(overview(task_id=TASK), None)
+        directory_cb = next(cb for method, cb in self.bus.waiting
+                            if method == 'GetDirectory')
+        self.bus.waiting.clear()
+        directory_cb({
+            'path': lab, 'offset': 0, 'total': len(rows), 'entries': rows,
+            'preview_only': False, 'preview_generation': None,
+            'directory_state': 'received', 'listing_cookie': 'ns1:cookie',
+        }, None)
+        self.window.status2_seen = True
+        self.window.status_epoch = 'epoch-1'
+        self.window.status_revision = 7
+        self.bus.calls.clear()
+        self.bus.waiting.clear()
+        return lab, rows
+
     def test_status_only_event_patches_rows_without_overview_or_directory(self):
         from drive_native_gui.bus import StatusEvent
         from PySide6.QtTest import QTest
@@ -382,6 +421,68 @@ class WindowStateTests(unittest.TestCase):
         self.bus.changed.emit()
         QTest.qWait(30)
         self.assertNotIn('GetOverview', self.bus.calls)
+
+    def test_progress_only_overview_updates_cards_without_directory(self):
+        from drive_native_gui.bus import StatusEvent
+        from PySide6.QtTest import QTest
+        lab, _rows = self.load_listing()
+        self.bus.calls.clear()
+        self.bus.waiting.clear()
+        self.window.last_overview_at = 0.0
+        self.bus.changed2.emit(StatusEvent(7, 7, 'epoch-1', False, True, []))
+        QTest.qWait(30)
+        self.assertEqual(self.bus.calls.count('GetOverview'), 1)
+        self.assertNotIn('GetDirectory', self.bus.calls)
+        overview_cb = next(cb for method, cb in self.bus.waiting
+                           if method == 'GetOverview')
+        overview_cb(overview(task_id=TASK, pending_operations=2), None)
+        self.assertNotIn('GetDirectory', self.bus.calls)
+        self.assertEqual([row['path'] for row in self.window.rows],
+                         [lab + '/a.txt', lab + '/b.txt'])
+        self.assertEqual(self.window.sync_value.text(), '2 项等待同步')
+        self.assertFalse(self.window.loading)
+        self.assertFalse(self.window._directory_loading)
+
+    def test_explicit_refresh_while_progress_overview_in_flight_rereads(self):
+        from drive_native_gui.bus import StatusEvent
+        from PySide6.QtTest import QTest
+        lab, _rows = self.load_listing()
+        self.bus.calls.clear()
+        self.bus.waiting.clear()
+        self.window.last_overview_at = 0.0
+        self.bus.changed2.emit(StatusEvent(7, 7, 'epoch-1', False, True, []))
+        QTest.qWait(30)
+        self.assertEqual(self.bus.calls.count('GetOverview'), 1)
+        overview_cb = next(cb for method, cb in self.bus.waiting
+                           if method == 'GetOverview')
+        self.window.refresh()
+        self.assertTrue(self.window._pending_reload)
+        self.assertNotIn('GetDirectory', self.bus.calls)
+        overview_cb(overview(task_id=TASK), None)
+        self.assertIn('GetDirectory', self.bus.calls)
+        directory_call = [args for method, args in self.bus.calls_with_args
+                          if method == 'GetDirectory'][-1]
+        self.assertEqual(directory_call, [lab, 0])
+        self.window.refresh_timer.stop()
+
+    def test_reset_still_reloads_confirmed_listing(self):
+        from drive_native_gui.bus import StatusEvent
+        from PySide6.QtTest import QTest
+        lab, _rows = self.load_listing()
+        self.bus.calls.clear()
+        self.bus.waiting.clear()
+        self.window.last_overview_at = 0.0
+        self.bus.changed2.emit(StatusEvent(7, 7, 'epoch-1', True, True, []))
+        QTest.qWait(30)
+        self.assertEqual(self.bus.calls.count('GetOverview'), 1)
+        overview_cb = next(cb for method, cb in self.bus.waiting
+                           if method == 'GetOverview')
+        overview_cb(overview(task_id=TASK), None)
+        self.assertIn('GetDirectory', self.bus.calls)
+        directory_call = [args for method, args in self.bus.calls_with_args
+                          if method == 'GetDirectory'][-1]
+        self.assertEqual(directory_call, [lab, 0])
+        self.window.refresh_timer.stop()
 
 
 class MaximizedOwnerTests(unittest.TestCase):
