@@ -1,6 +1,6 @@
 # RPM 打包与 Fedora/RHEL 整合
 
-本文记录 `drive-native` 的 RPM 打包方式、目标发行版与实测基线、依赖映射、构建/安装流程及未验证范围。当前状态：**开发版打包实验（0.1.0~dev20261222.1）**，RPM 是新增交付格式，未经过 Fedora/RHEL 发行流程，**未签名**。本版新增包级 XDG 登录恢复入口、后台只读钱包、300 s/330 s 解锁窗口与宿主机 `systemctl` 环境隔离；本版候选的构建/安装验证尚未完成（§8.6）。上一版 `.3` 的 Ubuntu rpmbuild 记录见 §8.2；`.2` 的真实 Fedora 45 KDE 主机验收（§8.3）与图标修复（§8.4）仍是历史记录，不代表本版候选已通过；RHEL、签名/仓库场景与长时间运行仍未验证。程序源码与安装树不区分包格式（见 [PACKAGING.md](PACKAGING.md)）：主包把可选的 Nemo/Nautilus/Dolphin 文件管理器集成拆成独立包（主包只 `Suggests`），安装主包不会通过 dnf 弱依赖拉入 Nemo；`.deb` 采用同一模型（`drive-native-nemo` / `drive-native-nautilus` 可选二进制包，见 §5.4）。唯一验收状态仍是 [DELIVERY_GATES](../DELIVERY_GATES.md)；.deb 与桌面验收记录见 [UBUNTU_INTEGRATION.md](UBUNTU_INTEGRATION.md)。
+本文介绍 `drive-native` 开发版的 RPM 构建和安装流程。GitHub 发布页提供分离式 OpenPGP 签名，RPM 本身不含内嵌签名。主包可单独安装，Nemo、Nautilus 和 Dolphin 扩展按需选择。参见[包布局](PACKAGING.md)、[本版验证范围](#86-本版验证范围)、[项目验收记录](../DELIVERY_GATES.md)和 [Ubuntu 集成](UBUNTU_INTEGRATION.md)。
 
 ## 1. 目标发行版与实测基线
 
@@ -38,13 +38,13 @@ scripts/stage-linux.sh  <build> <stage>  安装树（/usr/lib/drive-native、/us
 
 两者的关系是**同一输入、独立构建实例**：程序源码、安装树与主包 payload 文件集合一致（Debian 包另有 `changelog.Debian.gz`/`copyright`），**.deb 与 .rpm 的原生二进制与 PyInstaller bundle 不保证逐字节相同**——两者由不同构建过程生成：原生二进制在打包时的 strip/build-id 处理后可能不同，PyInstaller 归档也会带时间戳/元数据；本发布的逐文件实测对照记录在 `VALIDATION.json` 的 `packaging_validation.rpm_deb_payload_diff`。**两种格式使用同一可选集成模型**：主包只保留共享 provider 与状态图标，Nemo/Nautilus/Dolphin 集成分别进入各自的可选包（RPM 子包 / deb 二进制包，详见 §4.4 与 [PACKAGING.md](PACKAGING.md)）；差别只在包管理器元数据与目标发行版工具链（Ubuntu 24.04 为 KF5，暂不构建 Dolphin 插件 deb 包）。staging 树仍是一套（`stage-linux.sh` 始终写入 Nemo/Nautilus 扩展，Dolphin 插件按参数可选）。
 
-**版本号约定**　`debian/changelog`、RPM `Version` 和包内 `BUILD_VERSION` 共用 `0.1.0~dev20261222.1`。GitHub 发布附件的文件名可能将 `~` 转成 `.`。包管理器按包内版本排序，保留 `~` 才能保证开发版低于同版本号的正式版。
+**版本号约定**　`debian/changelog`、RPM `Version` 和包内 `BUILD_VERSION` 共用 `0.1.0~dev20261222.2`。GitHub 发布附件的文件名可能将 `~` 转成 `.`。包管理器按包内版本排序，保留 `~` 才能保证开发版低于同版本号的正式版。
 
 `packaging/rpm/drive-native.spec` 是"预 staging 模式"：
 
 - 无 `Source`、无 `BuildRequires`、`%prep`/`%build` 为空，`rpmbuild` 只执行 `%install` 拷贝与打包；
 - staging 树由 `--define '_stagedir <绝对路径>'` 传入，默认 `%{_topdir}/stage`；
-- `%check` 校验 `BUILD_VERSION` 与 spec `Version` 完全一致、`SOURCE_COMMIT` 为 40 位十六进制，并检查登录恢复入口的 `Exec`；因此 **必须先 bump `debian/changelog`**（`stage-docs.py` 从 changelog 取版本，写入上游形式 `0.1.0~dev20261222.1`）。
+- `%check` 校验 `BUILD_VERSION` 与 spec `Version` 完全一致、`SOURCE_COMMIT` 为 40 位十六进制，并检查登录恢复入口的 `Exec`；因此 **必须先 bump `debian/changelog`**（`stage-docs.py` 从 changelog 取版本，写入上游形式 `0.1.0~dev20261222.2`）。
 
 RPM 打包路径**不重复运行测试**：`debian/rules` 的 `dh_auto_test`（全量 `cargo test` + GUI 回归）仍是发布测试门禁；`scripts/build-rpm.sh` 只做构建、打包与内容自检。
 
@@ -74,7 +74,7 @@ bash scripts/build-rpm.sh /absolute/output/dir
 3. `bash scripts/stage-linux.sh <out>/build <out>/stage`（RPM 构建同时把 Dolphin 插件带入 staging，见下）；
 4. 把 gio 模块从 `/usr/lib/x86_64-linux-gnu/gio/modules` 重定位到 `/usr/lib64/gio/modules`（spec `%install` 对裸 staging 树也会兜底）；
 5. `rpmbuild -bb`，`_topdir=<out>/rpmbuild`、`_stagedir=<out>/stage`，完整日志在 `<out>/rpm-build.log`；
-6. 复制 4 个 `.rpm` 到输出目录并打印 `RPM_NEVRA`、`RPM_SHA256`、`RPM_FILE`、`SOURCE_COMMIT`、`BUILD_VERSION`（共享 staging 树中的上游形式，如 `0.1.0~dev20261222.1`）、`GITHUB_ASSET_NAME_HINT`（`~`→`.`，仅供 Release 上传命名参考）。
+6. 复制 4 个 `.rpm` 到输出目录并打印 `RPM_NEVRA`、`RPM_SHA256`、`RPM_FILE`、`SOURCE_COMMIT`、`BUILD_VERSION`（共享 staging 树中的上游形式，如 `0.1.0~dev20261222.2`）、`GITHUB_ASSET_NAME_HINT`（`~`→`.`，仅供 Release 上传命名参考）。
 
 RPM 构建还要求 Dolphin KF6 叠加图标插件存在。插件只能在带 KF6 的发行版/容器里编译（Ubuntu `.deb` 构建不产出它），必须在组装 staging 前得到 `libdrive_native_dolphin.so`：
 
@@ -98,16 +98,16 @@ bash scripts/stage-linux.sh "<out>/build" "<out>/stage" /absolute/plugin-out/lib
 
 构建参数一致性：`dh` 会把 `dpkg-buildflags` 的 `RUSTFLAGS`（Ubuntu 24.04 为 `-Cforce-frame-pointers=yes`）、`CFLAGS`/`CXXFLAGS`/`CPPFLAGS`/`LDFLAGS`（加固与可复现 flags）以及 `SOURCE_DATE_EPOCH`（取自 `debian/changelog`）注入 `.deb` 构建环境，而直接调用 cargo/build script 不会继承。`build-rpm.sh` 在对应环境变量未显式设置时用同样的 `dpkg-buildflags`/`dpkg-parsechangelog` 补齐并导出——Rust 代码生成与 C/asm 依赖的加固参数都和同机构的 `.deb` 对齐；显式设置的环境变量不会被覆盖；没有 `dpkg-buildflags` 的构建机（如 Fedora/RHEL）自动跳过该段。
 
-产物文件名固定为 `drive-native[-<子包>]-<Version>-<Release>.x86_64.rpm`，其中 `<Version>` 是 spec 的 RPM 写法（本版 `0.1.0~dev20261222.1`，与共享 `BUILD_VERSION` 的 `0.1.0~dev20261222.1` 是同一版本）。本版一次构建产出 4 个包：
+产物文件名固定为 `drive-native[-<子包>]-<Version>-<Release>.x86_64.rpm`，其中 `<Version>` 是 spec 的 RPM 写法（本版 `0.1.0~dev20261222.2`，与共享 `BUILD_VERSION` 的 `0.1.0~dev20261222.2` 是同一版本）。本版一次构建产出 4 个包：
 
 ```
-drive-native-0.1.0~dev20261222.1-1.x86_64.rpm
-drive-native-nemo-0.1.0~dev20261222.1-1.x86_64.rpm
-drive-native-nautilus-0.1.0~dev20261222.1-1.x86_64.rpm
-drive-native-dolphin-0.1.0~dev20261222.1-1.x86_64.rpm
+drive-native-0.1.0~dev20261222.2-1.x86_64.rpm
+drive-native-nemo-0.1.0~dev20261222.2-1.x86_64.rpm
+drive-native-nautilus-0.1.0~dev20261222.2-1.x86_64.rpm
+drive-native-dolphin-0.1.0~dev20261222.2-1.x86_64.rpm
 ```
 
-RPM 目标 `Release: 1` 不带 `%{?dist}`：包从 Ubuntu 构建机直接产出并作为独立资产分发，不进入 Fedora/RHEL 构建系统，跨主机构建时 EVR 保持一致。本版主包 NEVRA 为 `drive-native-0.1.0~dev20261222.1-1.x86_64`；上一版 `.3` 的 RPM 元数据曾使用 `0.1.0~dev20261203.3`，按 RPM 版本比较规则 `0.1.0~dev20261222.1` 更新（升级可用）。
+RPM 目标 `Release: 1` 不带 `%{?dist}`：包从 Ubuntu 构建机直接产出并作为独立资产分发，不进入 Fedora/RHEL 构建系统，跨主机构建时 EVR 保持一致。本版主包 NEVRA 为 `drive-native-0.1.0~dev20261222.2-1.x86_64`；上一版 `.3` 的 RPM 元数据曾使用 `0.1.0~dev20261203.3`，按 RPM 版本比较规则 `0.1.0~dev20261222.2` 更新（升级可用）。
 
 spec 固定 `%global _binary_payload w19.xzdio`，不继承构建机的 rpm 宏：Ubuntu 24.04 的 rpm 默认 gzip/9，同一 staging 树实测 **73,526,191 B**；改为 xz/19 后 **49,213,525 B（−33%）**，`rpm -K` digests OK、`PAYLOADCOMPRESSOR=xz FLAGS=19`、`rpm2cpio | cpio -t` 正常。固定压缩宏也保证包体不随构建机 rpm 配置漂移。
 
@@ -119,7 +119,7 @@ spec 固定 `%global _binary_payload w19.xzdio`，不继承构建机的 rpm 宏�
 - 主包打包文件不含 Ubuntu multiarch 路径（`x86_64-linux-gnu`），也不含 `/usr/share/nemo-python/`、`/usr/share/nautilus-python/`、`/usr/lib64/qt6/plugins/kf6/overlayicon/`；
 - 子包文件齐全：`drive-native-nemo` 含 Nemo 扩展、`drive-native-nautilus` 含 Nautilus 扩展、`drive-native-dolphin` 含 `libdrive_native_dolphin.so`，且子包依赖含 `nemo-python`/`nautilus-python`/`kf6-kio-core-libs` 等；
 - 主包 `Requires`/`Recommends` 不含 `nemo-python`、`nautilus-python`、`gnome-keyring`、`python3-gobject`；三个文件管理器子包只出现在 `Suggests` 中（用 `rpm -qp --suggests` 单独检查，不要和 `--requires` 混判）；
-- 安装树身份：`/usr/share/doc/drive-native/SOURCE_COMMIT` 等于传入的 source commit，`BUILD_VERSION` 与 spec `Version` 完全一致（共享 staging 树写上游形式 `0.1.0~dev20261222.1`）；
+- 安装树身份：`/usr/share/doc/drive-native/SOURCE_COMMIT` 等于传入的 source commit，`BUILD_VERSION` 与 spec `Version` 完全一致（共享 staging 树写上游形式 `0.1.0~dev20261222.2`）；
 - `Requires` 不含 GUI bundle 泄漏（`libQt*`/`PySide*`/`shiboken`/`libpython*`/`python3dist`）；
 - 主包必需文件存在：`/usr/bin/drive-native`、`/usr/lib/drive-native/gui/drive-native-gui`、`/usr/lib64/gio/modules/libdrive-native-probe.so`、`/usr/share/drive-native/filemanager/drive_native_provider.py`、`/usr/lib/systemd/user/drive-native.service`、`/etc/xdg/autostart/drive-native-login.desktop` 等；
 - 显式 `Requires` 均出现在包的依赖中。
@@ -301,12 +301,12 @@ gnome-keyring 变化：KDE Plasma 由 Fedora 包 **`pam-kwallet`**（PAM 模块 
 sha256sum -c SHA256SUMS          # 发布资产清单
 
 # 只装主程序：不会安装 Nemo/Nautilus/Dolphin 或它们的 Python 绑定
-sudo dnf install ./drive-native-0.1.0~dev20261222.1-1.x86_64.rpm
+sudo dnf install ./drive-native-0.1.0~dev20261222.2-1.x86_64.rpm
 
 # 可选：按桌面环境安装文件管理器集成（需要文件管理器本身已安装）
-sudo dnf install ./drive-native-nemo-0.1.0~dev20261222.1-1.x86_64.rpm      # Nemo 用户
-sudo dnf install ./drive-native-nautilus-0.1.0~dev20261222.1-1.x86_64.rpm  # Nautilus 用户
-sudo dnf install ./drive-native-dolphin-0.1.0~dev20261222.1-1.x86_64.rpm   # KDE/Dolphin 用户
+sudo dnf install ./drive-native-nemo-0.1.0~dev20261222.2-1.x86_64.rpm      # Nemo 用户
+sudo dnf install ./drive-native-nautilus-0.1.0~dev20261222.2-1.x86_64.rpm  # Nautilus 用户
+sudo dnf install ./drive-native-dolphin-0.1.0~dev20261222.2-1.x86_64.rpm   # KDE/Dolphin 用户
 
 rpm -q drive-native drive-native-dolphin   # NEVRA
 rpm -ql drive-native | head                # 主包文件清单
@@ -342,7 +342,7 @@ sudo dnf remove drive-native-nemo      # 或只卸载某个可选子包
 ## 7. 限制与未验证项
 
 - **未签名**：没有 GPG 签名，也没有经过 Fedora/RHEL 签名流程；下载后请用发布资产 `SHA256SUMS` 校验。
-- **真实主机验收范围（历史）**：`0.1.0~dev20261203.2` 曾在真实 Fedora 45 KDE 主机完成覆盖安装、开机自启、零输入自动解锁与 Dolphin 图标目视验收（§8.3）；该记录不代表本版候选（`0.1.0~dev20261222.1`）已通过。本版候选的构建/安装验证见 §8.6，当前待完成；RHEL 10+、未签名/仓库场景、SELinux 收尾策略及长时间运行仍未验证。
+- **真实主机验收范围（历史）**　`0.1.0~dev20261203.2` 曾在 Fedora 45 KDE 主机完成覆盖安装、开机自启、零输入自动解锁与 Dolphin 图标目视验收（§8.3）。本版仍需在目标机确认升级、钱包和登录挂载，详见 §8.6。
 - **本版新增行为尚待 Fedora 候选包验证**：包级登录恢复入口、登录自启开关与禁用覆盖语义、后台只读钱包、300 s/330 s 解锁窗口、宿主机 `systemctl` 环境隔离，以及包内版本一致性，均须在构建后的候选包与真实 KDE 会话中验证。不得用 `.2` 的历史验收替代本版验证。
 - **不是发行版包**：未进入 Fedora Koji/Copr 或 RHEL 构建系统，不提供 debuginfo、源 RPM、updateinfo 或自动更新通道。
 - **GUI 系统库依赖是实测 ELF 分析 + 发行版名称映射，而非逐发行版安装验证**：按 staging 树区分「bundle 自带」与「必须由系统提供」（§5.2），各发行版 Qt/GIO 版本差异仍可能改变实际加载路径；若目标机 GUI 启动报缺库，请以 `ldd /usr/lib/drive-native/gui/drive-native-gui` 与 bundle 内 `ldd` 结果为准并反馈。
@@ -440,9 +440,9 @@ sudo dnf remove drive-native-nemo      # 或只卸载某个可选子包
 
 这两处只影响构建脚本的校验输出，不影响 spec 或包内容；最终发布构建使用修复后的脚本。
 
-### 8.6 当前候选 0.1.0~dev20261222.1（验收清单）
+### 8.6 本版验证范围
 
-本节只记录本版候选的**待验证范围**，构建/安装/桌面验证结果在完成后补充；在此之前不得视为已通过。
+本节列出开发版的检查方法和预期行为。实测结果以 [dev20261222.2 发布页](https://github.com/Austrust/drive-native/releases/tag/dev20261222.2) 的 `VALIDATION.json` 为准。
 
 本版相对上一版 `.3` 的主要变化：
 
@@ -450,14 +450,14 @@ sudo dnf remove drive-native-nemo      # 或只卸载某个可选子包
 - 登录自启开关 `enable/disable` 单元并写/删用户托盘入口；关闭时写用户级 `Hidden=true` 登录覆盖，尊重/保留自定义覆盖；
 - 后台解锁固定 `allow_unlock=False`（只读、不激活 KWallet、不迁移、不弹窗），内部等待 300 s，解锁单元 `TimeoutStartSec=330`；GUI 保留 `allow_unlock=True` 的可解锁/迁移路径；
 - 冻结包的 `systemctl` 调用（登录恢复子进程与 GUI QProcess）清理 `LD_LIBRARY_PATH`；
-- deb 版本/changelog/`BUILD_VERSION` 为 `0.1.0~dev20261222.1`，RPM `Version` 为 `0.1.0~dev20261222.1`；`build-rpm.sh` 与 spec `%check` 精确比较；
+- deb 版本/changelog/`BUILD_VERSION` 为 `0.1.0~dev20261222.2`，RPM `Version` 为 `0.1.0~dev20261222.2`；`build-rpm.sh` 与 spec `%check` 精确比较；
 - 新增登录恢复/自启测试，GUI 测试入口纳入 `autostart_test`、`login_recovery_test`。
 
-待验证清单（构建完成后逐项填入结果，不要预填）：
+安装和回归检查清单
 
 | 项目 | 检查 | 预期 |
 |---|---|---|
-| 版本/身份 | `rpm -q --qf '%{VERSION}-%{RELEASE}\n' drive-native`、包内 `BUILD_VERSION` | RPM `0.1.0~dev20261222.1-1`；包内 `BUILD_VERSION=0.1.0~dev20261222.1` |
+| 版本/身份 | `rpm -q --qf '%{VERSION}-%{RELEASE}\n' drive-native`、包内 `BUILD_VERSION` | RPM `0.1.0~dev20261222.2-1`；包内 `BUILD_VERSION=0.1.0~dev20261222.2` |
 | 登录入口 | `rpm -ql drive-native \| grep '/etc/xdg/autostart/drive-native-login.desktop'`；`rpm -qp --configfiles` | 文件存在、`%config(noreplace)`；`Exec=/usr/bin/drive-native --login-recovery` |
 | 用户单元 | 安装后 `systemctl --user is-enabled`、`systemctl --user cat` | 包安装不启用/不启动；`TimeoutStartSec=330`；fsd 单元有解锁 `ExecStartPost` |
 | 登录恢复 | 启用单元、无托盘文件时登录/手工执行 `--login-recovery` | 已 enabled 单元被恢复（fsd 已 active 时重启解锁单元）；无窗口/托盘/钱包访问；禁用覆盖生效 |
@@ -470,7 +470,7 @@ sudo dnf remove drive-native-nemo      # 或只卸载某个可选子包
 
 ## 9. 维护流程
 
-1. 修改版本：`debian/changelog` 顶部条目用上游形式（如 `0.1.0~dev20261222.1`，`stage-docs.py` 用它生成 `BUILD_VERSION`）；`packaging/rpm/drive-native.spec` 的 `Version` 用同值的 RPM 写法（如 `0.1.0~dev20261222.1`）；两者由 `build-rpm.sh`/spec `%check` 精确校验；
+1. 修改版本：`debian/changelog` 顶部条目用上游形式（如 `0.1.0~dev20261222.2`，`stage-docs.py` 用它生成 `BUILD_VERSION`）；`packaging/rpm/drive-native.spec` 的 `Version` 用同值的 RPM 写法（如 `0.1.0~dev20261222.2`）；两者由 `build-rpm.sh`/spec `%check` 精确校验；
 2. 同步更新 spec `%changelog`；
 3. 按 §3.2 在构建机执行 `scripts/build-rpm.sh`（含 Dolphin 插件的构建/注入）；
 4. 用 `sha256sum`、`rpm -qp --requires/--provides/--suggests` 复核 4 个包后随发布资产上传；`SHA256SUMS` 覆盖主包与每个子包；

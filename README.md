@@ -1,8 +1,8 @@
 # Drive Native
 
-面向 **Linux Mint 22.x Cinnamon / Nemo** 的群晖 Drive 按需同步客户端。使用 Rust、FUSE、SQLite、Qt/PySide6 和 Nemo/GIO 扩展实现，直接以原生协议连接 Drive Server，不依赖 WebDAV，也不依赖官方客户端进程。
+面向 **Linux 桌面** 的群晖 Drive 客户端，支持按需同步和可写挂载内的双向全量同步。使用 Rust、FUSE、SQLite 和 Qt/PySide6 实现，直接以原生协议连接 Drive Server，不依赖 WebDAV，也不依赖官方客户端进程。
 
-当前为开发版。最近发布的安装包是 [`0.1.0~dev20261203.3`](https://github.com/Austrust/drive-native/releases/tag/dev20261203.3)。下文描述开发分支功能。排除规则默认采用「本地保留、不同步」，需要隐藏时可在 profile 中设置 `"exclude_mode": "hidden"`。
+当前为开发版。[下载最新的 RPM 和 DEB 安装包](https://github.com/Austrust/drive-native/releases/latest) · [查看更新说明](docs/RELEASE_NOTES.md)。排除规则默认采用「本地保留、不同步」，需要隐藏时可在 profile 中设置 `"exclude_mode": "hidden"`。
 
 ## 核心能力
 

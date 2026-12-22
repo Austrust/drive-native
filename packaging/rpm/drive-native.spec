@@ -62,7 +62,7 @@
 %global __provides_exclude_from ^/usr/lib/drive-native/gui/.*$
 
 Name:           drive-native
-Version:        0.1.0~dev20261222.1
+Version:        0.1.0~dev20261222.2
 Release:        1
 Summary:        Native Synology Drive client for Linux
 License:        MIT
@@ -405,6 +405,10 @@ fi
 /usr/lib64/qt6/plugins/kf6/overlayicon/libdrive_native_dolphin.so
 
 %changelog
+* Tue Dec 22 2026 Drive Native contributors <noreply@example.invalid> - 0.1.0~dev20261222.2-1
+- Integrate the new dashboard, desktop login recovery and full sync on writable mounts.
+- Pace the first frame after TLS and reduce permission scans and file manager updates.
+
 * Tue Dec 22 2026 Drive Native contributors <noreply@example.invalid> - 0.1.0~dev20261222.1-1
 - Recover enabled mounts after desktop login through the packaged XDG login
   entry, keep background keyring reads read-only, honor the login-autostart

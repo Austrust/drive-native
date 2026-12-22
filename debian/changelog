@@ -1,3 +1,13 @@
+drive-native (0.1.0~dev20261222.2) unstable; urgency=medium
+
+  * Integrate desktop login recovery, the new dashboard and optional
+    full synchronization on writable mounts.
+  * Pace the first application frame after the TLS handshake.
+  * Reduce permission scans and coalesce file manager updates while keeping
+    full-sync files protected from stale release actions.
+
+ -- Drive Native contributors <noreply@example.invalid>  Tue, 22 Dec 2026 15:03:00 +0800
+
 drive-native (0.1.0~dev20261222.1) unstable; urgency=medium
 
   * Recover enabled mounts on desktop login through the packaged XDG login

@@ -1,3 +1,14 @@
+# 0.1.0~dev20261222.2 桌面改版、登录自动挂载与双向全量同步
+
+相对 [dev20261203.3](https://github.com/Austrust/drive-native/releases/tag/dev20261203.3)，本次开发版合入 #105、#109、#111。
+
+- 新的桌面概览集中显示挂载状态、传输和待处理问题。传输进度变化时保留已加载的目录页，文件管理器合并高频刷新，减少权限查询开销。
+- 图形登录时自动恢复已启用的挂载。后台最多等待 300 秒，仅读取已保存且已解锁的凭据。旧版未启用自启或尚未保存密码的用户，请检查[登录自启](AUTOSTART.md)及 [KDE 钱包设置](FEDORA_KDE_KEYRING.md)。
+- 已有任务仍按需同步。可在可写挂载详情页开启双向全量同步。后台分批下载范围内的文件，保留本地写入和删除同步。启用时文件受保护，磁盘占用可能超过缓存预算。卸载后无法通过该路径访问内容。
+- TLS 握手后默认等待 50 毫秒再发首帧，增加连接时序诊断。实际效果需在出现 #103 的网络复测。
+
+请同时升级主包和已安装的文件管理器扩展。[发布页](https://github.com/Austrust/drive-native/releases/tag/dev20261222.2)提供安装包、校验清单、分离签名和验证范围。
+
 # 0.1.0~dev20261118.1：首个实验性 RPM 包（Fedora 40+ / RHEL 10+）
 
 本版发布为 `dev20261118.1`（开发包，非 rc1）。本版**只改打包**：新增预 staging 的 RPM 打包资产 `packaging/rpm/drive-native.spec` 与 `scripts/build-rpm.sh`，`.rpm` 与 `.deb` 由同一 source commit、同一套 `scripts/build-linux.sh` + `scripts/stage-linux.sh` 构建/布局脚本产出，rpmbuild 本身不编译任何东西；两者是独立构建实例，payload 文件集合一致（Debian 额外 `changelog.Debian.gz`/`copyright`），但原生二进制与 PyInstaller bundle 不保证逐字节相同（build-id/归档元数据可能不同）。Rust 源码、schema **29**、IPC **21** 与运行时行为均无变化，本版无迁移；`.deb` 随发布一起 bump 版本。GIO 探针从 Ubuntu multiarch 路径重定位到 `/usr/lib64/gio/modules`，由 `%post`/`%postun` 通过 Fedora/RHEL 的 `gio-querymodules-64`（回退 `gio-querymodules`）守卫刷新模块缓存（glib2 的 file trigger 才是权威刷新路径，包内不携带 `giomodule.cache`）；四个 systemd 用户单元只安装、不启用；PyInstaller GUI bundle 不 strip、不参与自动依赖/提供扫描，GUI 系统库依赖显式映射到 Fedora/RHEL 包名。RPM 目标为 Fedora 40+/RHEL 10+（x86_64），整包 glibc 下限为 **2.39**（`drive-native-fsd` 的 pidfd 符号），**RHEL 8/9 不兼容**；包未签名，未在真实 Fedora/RHEL 主机安装/升级验证。详见 [RELEASE_20261118_1.md](RELEASE_20261118_1.md) 与 [RPM_INTEGRATION.md](RPM_INTEGRATION.md)。
