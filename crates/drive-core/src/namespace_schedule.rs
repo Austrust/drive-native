@@ -8,6 +8,13 @@ use std::{
     time::{Duration, Instant},
 };
 
+// SQLite needs the exact partial-index predicate even when the remaining
+// state filter already implies it. Do not scan committed history per round.
+const PENDING_EXISTS: &str = "SELECT EXISTS(SELECT 1 FROM namespace_ops
+    WHERE state NOT IN ('committed','superseded') AND state IN ('pending','cleanup_pending'))";
+const UPLOAD_HEALTH: &str = "SELECT count(*),coalesce(sum(state='uncertain'),0) FROM operations
+    WHERE state NOT IN ('committed','superseded') AND state<>'abandoned'";
+
 const LIMIT: usize = 256;
 /// #57-A: bounded continuation page. The fixed front window is always rescanned
 /// from the journal head so pending-first priority never waits for the cursor;
@@ -965,11 +972,7 @@ impl Store {
         let pending_selected = selected
             .as_ref()
             .is_some_and(|q| matches!(q.state.as_str(), "pending" | "cleanup_pending"));
-        let pending_exists: bool = self.db.query_row(
-            "SELECT EXISTS(SELECT 1 FROM namespace_ops WHERE state IN ('pending','cleanup_pending'))",
-            [],
-            |r| r.get(0),
-        )?;
+        let pending_exists: bool = self.db.query_row(PENDING_EXISTS, [], |r| r.get(0))?;
         let mut runtime = self.namespace_runtime.lock().unwrap();
         let dispatch = &mut runtime.dispatch;
         dispatch.rounds = dispatch.rounds.saturating_add(1);
@@ -1153,9 +1156,9 @@ impl Store {
         let (namespace_unfinished,namespace_uncertain)=self.db.query_row(
             "SELECT count(*),coalesce(sum(state IN ('uncertain','cleanup_uncertain')),0) FROM namespace_ops WHERE state NOT IN ('committed','superseded')",
             [],|r|Ok((r.get::<_,i64>(0)?,r.get::<_,i64>(1)?)))?;
-        let (upload_unfinished,upload_uncertain)=self.db.query_row(
-            "SELECT count(*),coalesce(sum(state='uncertain'),0) FROM operations WHERE state NOT IN ('committed','superseded','abandoned')",
-            [],|r|Ok((r.get::<_,i64>(0)?,r.get::<_,i64>(1)?)))?;
+        let (upload_unfinished, upload_uncertain) = self.db.query_row(UPLOAD_HEALTH, [], |r| {
+            Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?))
+        })?;
         let runtime = self.namespace_runtime.lock().unwrap();
         let now = Instant::now();
         let current=runtime.recovery.iter().filter_map(|(op,r)| {
@@ -1217,4 +1220,33 @@ impl Store {
             ),
         })
     }
+}
+
+#[test]
+fn queue_probes_use_unfinished_indexes_without_changing_state_filters() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = Store::open(dir.path()).unwrap();
+    for (sql, index) in [
+        (PENDING_EXISTS, "namespace_unfinished"),
+        (crate::filesystem::PENDING_NAMESPACE_COUNT, "namespace_unfinished"),
+        (UPLOAD_HEALTH, "operations_unfinished"),
+    ] {
+        let plan = s.db.prepare(&format!("EXPLAIN QUERY PLAN {sql}")).unwrap()
+            .query_map([], |r| r.get::<_, String>(3)).unwrap()
+            .collect::<rusqlite::Result<Vec<_>>>().unwrap();
+        assert!(plan.iter().any(|line| line.contains(index)), "{sql}: {plan:?}");
+    }
+    for state in ["committed", "superseded", "conflict", "uncertain"] {
+        s.db.execute("INSERT INTO namespace_ops(id,node,body,state) VALUES(?1,?1,'{}',?1)", [state]).unwrap();
+        s.db.execute("INSERT INTO operations(id,node,kind,base,generation,state) VALUES(?1,?1,'upload','v1',1,?1)", [state]).unwrap();
+    }
+    s.db.execute("INSERT INTO operations(id,node,kind,base,generation,state) VALUES('old','old','upload','v1',1,'abandoned')", []).unwrap();
+    let pending = || s.db.query_row(PENDING_EXISTS, [], |r| r.get::<_, bool>(0)).unwrap();
+    assert!(!pending());
+    assert_eq!(s.pending_namespace_operations().unwrap(), 1);
+    let health = s.queue_health().unwrap();
+    assert_eq!((health.upload_unfinished, health.upload_uncertain), (2, 1));
+    s.db.execute("INSERT INTO namespace_ops(id,node,body,state) VALUES('c','c','{}','cleanup_pending')", []).unwrap();
+    assert!(pending());
+    assert_eq!(s.pending_namespace_operations().unwrap(), 2);
 }

@@ -32,13 +32,6 @@ STATUS_SIGNAL_INTERVAL = 1.0
 STATUS_KINDS = frozenset(("status", "listing", "subtree"))
 
 
-def _beneath(path, root):
-    root = root.rstrip("/") or "/"
-    if root == "/":
-        return path != "/" and path.startswith("/")
-    return path != root and path.startswith(root + "/")
-
-
 def parse_status_changes(changes_json):
     """Parse the change list carried by StatusChanged2 (issue #31).
 
@@ -54,8 +47,8 @@ def parse_status_changes(changes_json):
         return None, False
     if not isinstance(payload, dict) or payload.get("schema") != 1:
         return None, False
-    raw = payload.get("changes") or ()
-    if not isinstance(raw, (list, tuple)):
+    raw = payload.get("changes", [])
+    if not isinstance(raw, list):
         return None, False
     changes = []
     for change in raw:
@@ -64,7 +57,7 @@ def parse_status_changes(changes_json):
         path = change.get("path")
         kind = change.get("kind")
         if (not isinstance(path, str) or not path.startswith("/")
-                or kind not in STATUS_KINDS):
+                or not isinstance(kind, str) or kind not in STATUS_KINDS):
             return None, False
         changes.append({
             "path": os.path.normpath(path),
@@ -75,14 +68,22 @@ def parse_status_changes(changes_json):
 
 
 def affected_tracked(changes, tracked_paths):
-    """Tracked paths equal to or below a changed path (issue #31)."""
-    affected = set()
+    """Status names include ancestor aggregates. Only listings/subtrees expand."""
+    exact = {change["path"] for change in changes}
+    roots = {change["path"] for change in changes if change["kind"] != "status"}
+    affected = {path for path in exact if path in tracked_paths}
+    if not roots:
+        return affected
     for tracked in tracked_paths:
-        for change in changes:
-            path = change["path"]
-            if tracked == path or _beneath(tracked, path):
+        path = os.path.dirname(tracked)
+        while path:
+            if path in roots:
                 affected.add(tracked)
                 break
+            parent = os.path.dirname(path)
+            if parent == path:
+                break
+            path = parent
     return affected
 
 
@@ -105,7 +106,9 @@ def build_provider(FileManager):
             # arriving inside the window collapse into one trailing refresh.
             self.status_signal_at = 0.0
             self.status_signal_timer = None
-            self.status_signal_seen = 0
+            # None = no request, False = overview only, True = all paths too.
+            self.pending_overview = None
+            self.overview_busy = False
             self.overview_queries = 0
             self.coalesced_signals = 0
             # #31 revisioned change sets: a v2 event with a contiguous revision
@@ -162,21 +165,26 @@ def build_provider(FileManager):
             elif signal == "StatusChanged2":
                 self._status2_signal(_parameters)
 
-        def _status_signal(self):
-            now = time.monotonic()
-            if now - self.status_signal_at >= STATUS_SIGNAL_INTERVAL:
-                self.status_signal_at = now
-                self._changed()
+        def _status_signal(self, requery_all=True):
+            self.pending_overview = self.pending_overview or requery_all
+            if self.overview_busy or self.status_signal_timer is not None:
+                self.coalesced_signals += 1
                 return
-            self.coalesced_signals += 1
-            if self.status_signal_timer is None:
-                delay = int((STATUS_SIGNAL_INTERVAL - (now - self.status_signal_at)) * 1000) + 1
-                self.status_signal_timer = GLib.timeout_add(delay, self._status_trailing)
+            remaining = STATUS_SIGNAL_INTERVAL - (time.monotonic() - self.status_signal_at)
+            if remaining <= 0:
+                self._status_trailing()
+            else:
+                self.coalesced_signals += 1
+                self.status_signal_timer = GLib.timeout_add(int(remaining * 1000) + 1,
+                                                            self._status_trailing)
 
         def _status_trailing(self):
             self.status_signal_timer = None
+            if self.overview_busy:
+                return GLib.SOURCE_REMOVE  # The in-flight reply will reschedule.
             self.status_signal_at = time.monotonic()
-            self._changed()
+            requery_all, self.pending_overview = self.pending_overview, None
+            self._changed(requery_all=requery_all)
             return GLib.SOURCE_REMOVE
 
         def _status2_signal(self, parameters):
@@ -185,24 +193,24 @@ def build_provider(FileManager):
                 (from_revision, to_revision, epoch, reset,
                  overview_changed, changes_json) = parameters.unpack()
             except (TypeError, ValueError, AttributeError):
-                self._changed()
+                self._status_signal()
                 return
             self.status2_events += 1
             self.status2_seen = bool(epoch)
-            parsed = parse_status_changes(changes_json)
-            if parsed is None or not epoch:
-                self._changed()
+            changes, truncated = parse_status_changes(changes_json)
+            if changes is None or not epoch:
+                self._status_signal()
                 return
-            changes, truncated = parsed
             full = self._status_discontinuous(
                 from_revision, to_revision, epoch, reset, truncated)
             self.status_epoch = epoch
             self.status_revision = to_revision
             if full:
-                self._changed()
+                self._status_signal()
                 return
             if overview_changed:
-                self._changed(requery_all=False)
+                self._status_signal(requery_all=False)
+            if not changes:
                 return
             affected = affected_tracked(changes, self.files.keys())
             if affected:
@@ -225,33 +233,47 @@ def build_provider(FileManager):
             self.status2_seen = False
             self.status_epoch = None
             self.status_revision = None
+            if self.status_signal_timer is not None:
+                GLib.source_remove(self.status_signal_timer)
+                self.status_signal_timer = None
+            self.pending_overview = None
             self._changed()
 
         def _changed(self, requery_all=True):
-            self.generation += 1
+            # A progress-only overview must not invalidate a slow GetStates.
+            if requery_all:
+                self.generation += 1
+            self.overview_busy = True
             self.overview_queries += 1
-            generation = self.generation
+            query = self.overview_queries
 
             def overview(data, failed):
-                if generation != self.generation:
+                if query != self.overview_queries:
                     return
+                self.overview_busy = False
                 old_root, old_connection, old_preview = self.root, self.connection, self.preview_only
                 self.root = os.path.normpath(data["mount"]) if not failed else None
                 self.connection = data.get("connection", "locked") if data else "locked"
                 self.preview_only = data.get("preview_only") is True if data else False
-                if old_root != self.root or old_preview != self.preview_only:
+                context_changed = old_root != self.root or old_preview != self.preview_only
+                if context_changed:
+                    self.generation += 1
                     self.cache.clear()
                     self.pending.clear()
-                for path, file in list(self.files.items()):
-                    if self.root and self._contains(path):
-                        if requery_all:
-                            self.pending.add(path)
-                        if old_root != self.root or old_connection != self.connection or old_preview != self.preview_only:
+                invalidate = context_changed or old_connection != self.connection
+                if requery_all or invalidate:
+                    for path, file in list(self.files.items()):
+                        if self.root and self._contains(path):
+                            if requery_all or context_changed:
+                                self.pending.add(path)
+                            if invalidate:
+                                file.invalidate_extension_info()
+                        elif old_root and os.path.commonpath((old_root, path)) == old_root:
+                            # A changed/removed mount must also clear icons on old paths.
                             file.invalidate_extension_info()
-                    elif old_root and os.path.commonpath((old_root, path)) == old_root:
-                        # A changed/removed mount must also clear icons on old paths.
-                        file.invalidate_extension_info()
                 self._schedule()
+                if self.pending_overview is not None:
+                    self._status_signal(requery_all=False)
 
             self._call("GetOverview", None, overview)
 

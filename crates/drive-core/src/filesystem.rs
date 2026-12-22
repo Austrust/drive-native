@@ -13,6 +13,10 @@ pub(crate) use inodes::{
 };
 pub use posix::{DirectorySlot, PosixRecord};
 
+// Match namespace_unfinished before applying the narrower pending count (#32).
+pub(crate) const PENDING_NAMESPACE_COUNT: &str = "SELECT count(*) FROM namespace_ops
+    WHERE state NOT IN ('committed','superseded') AND state<>'conflict'";
+
 #[derive(Debug, Clone, Serialize)]
 pub struct FileRecord {
     pub node: Node,
@@ -388,7 +392,7 @@ impl Store {
         self.db.total_changes()
     }
     pub fn pending_namespace_operations(&self) -> Result<i64> {
-        Ok(self.db.query_row("SELECT count(*) FROM namespace_ops WHERE state NOT IN ('committed','superseded','conflict')",[],|r|r.get(0))?)
+        Ok(self.db.query_row(PENDING_NAMESPACE_COUNT, [], |r| r.get(0))?)
     }
 
     /// Directory containing durable local contents; space is local, not NAS quota.

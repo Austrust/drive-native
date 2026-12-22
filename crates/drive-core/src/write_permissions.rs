@@ -211,7 +211,8 @@ pub(crate) fn migrate(db: &Connection) -> Result<()> {
         root TEXT NOT NULL,node TEXT NOT NULL,action TEXT NOT NULL,state TEXT NOT NULL,
         source TEXT NOT NULL,verified_at INTEGER,revision INTEGER NOT NULL,
         PRIMARY KEY(root,node,action));
-      CREATE INDEX IF NOT EXISTS directory_permissions_root ON directory_permissions(root,node);",
+      CREATE INDEX IF NOT EXISTS directory_permissions_root ON directory_permissions(root,node);
+      CREATE INDEX IF NOT EXISTS directory_permissions_denied ON directory_permissions(state) WHERE state='denied';",
     )?;
     Ok(())
 }
@@ -727,12 +728,23 @@ pub fn targets_denied(store: &Store, targets: &[(String, Action)]) -> Result<boo
     Ok(false)
 }
 pub fn observe_targets(store: &Store, targets: &[(String, Action)], allowed: bool) -> Result<()> {
+    if targets.is_empty() {
+        return Ok(());
+    }
     let Some(root) = filesystem_root(store)? else {
         return Ok(());
     };
-    for (node, action) in targets {
-        record_observed(store, &root, node, *action, allowed)?;
+    if root.is_empty() || targets.iter().any(|(node, _)| node.is_empty()) {
+        return Err(invalid());
     }
+    // One successful namespace operation can describe several permissions.
+    // Publish them atomically, preserving record_db's per-target revisions.
+    let state = if allowed { "allowed" } else { "denied" };
+    let tx = store.db.unchecked_transaction()?;
+    for (node, action) in targets {
+        record_db(&tx, &root, node, *action, state, "observed")?;
+    }
+    tx.commit()?;
     Ok(())
 }
 /// A definite refusal retains the durable body and retries only after explicit
@@ -834,12 +846,10 @@ pub fn mutation_permission_uncertain(store: &Store, operation: &str, namespace: 
     tx.commit()?;
     Ok(())
 }
+const HAS_DENIALS: &str = "SELECT EXISTS(SELECT 1 FROM directory_permissions WHERE state='denied')";
+
 pub(crate) fn has_denials(store: &Store) -> Result<bool> {
-    Ok(store.db.query_row(
-        "SELECT EXISTS(SELECT 1 FROM directory_permissions WHERE state='denied')",
-        [],
-        |r| r.get(0),
-    )?)
+    Ok(store.db.query_row(HAS_DENIALS, [], |r| r.get(0))?)
 }
 
 #[cfg(any(test, feature = "test-seams"))]
@@ -897,6 +907,43 @@ mod tests {
         s.ensure_fs_root("root").unwrap();
         (dir, s)
     }
+    #[test]
+    fn denial_probe_uses_partial_index_after_migration_and_tracks_resets() {
+        let (_dir, s) = fixture();
+        s.db.execute_batch("DROP INDEX directory_permissions_denied").unwrap();
+        record_observed(&s, "root", "f", Action::Read, false).unwrap();
+        migrate(&s.db).unwrap();
+        let plan = s.db.prepare(&format!("EXPLAIN QUERY PLAN {HAS_DENIALS}")).unwrap()
+            .query_map([], |r| r.get::<_, String>(3)).unwrap()
+            .collect::<rusqlite::Result<Vec<_>>>().unwrap();
+        assert!(plan.iter().any(|line| line.contains("directory_permissions_denied")), "{plan:?}");
+        assert!(has_denials(&s).unwrap());
+        record_observed(&s, "root", "f", Action::Read, true).unwrap();
+        assert!(!has_denials(&s).unwrap());
+        observe_targets(&s, &[("f".into(), Action::Read)], false).unwrap();
+        assert!(has_denials(&s).unwrap());
+        reset_observed(&s, "root").unwrap();
+        assert!(!has_denials(&s).unwrap());
+    }
+
+    #[test]
+    fn target_observations_roll_back_together_and_preserve_native_denials() {
+        let (_dir, s) = fixture();
+        let targets = [("A".into(), Action::Traverse), ("f".into(), Action::RenameSource)];
+        let before = policy(&s, "root").unwrap().write_policy_revision;
+        s.db.execute_batch("CREATE TEMP TRIGGER fail_second BEFORE INSERT ON directory_permissions
+            WHEN NEW.node='f' BEGIN SELECT RAISE(ABORT,'second target'); END;").unwrap();
+        assert!(observe_targets(&s, &targets, false).is_err());
+        assert_eq!(policy(&s, "root").unwrap().write_policy_revision, before);
+        assert!(!has_denials(&s).unwrap());
+        s.db.execute_batch("DROP TRIGGER fail_second").unwrap();
+        inject(&s, "root", "f", Action::RenameSource, Decision::Deny).unwrap();
+        observe_targets(&s, &targets, true).unwrap();
+        assert_eq!(policy(&s, "root").unwrap().write_policy_revision, before + 3);
+        assert!(has_denials(&s).unwrap());
+        assert_eq!(decide(&s, "root", "f", Action::RenameSource).unwrap(), Decision::Deny);
+    }
+
     #[test]
     fn first_denial_publication_waits_for_existing_bounded_reply() {
         use std::{sync::{Arc,mpsc},time::Duration};
