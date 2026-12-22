@@ -2057,7 +2057,67 @@ impl Store {
         }
         Ok(())
     }
+    /// Exhaustive compatibility API for small callers. The background worker
+    /// releases the writer between pages via `downloads_needed_page` instead.
     pub fn downloads_needed(&self) -> Result<Vec<DownloadTicket>> {
+        let (mut result, mut next) = self.downloads_needed_page(None)?;
+        while let Some(after) = next {
+            let (page, cursor) = self.downloads_needed_page(Some(&after))?;
+            result.extend(page);
+            next = cursor;
+        }
+        Ok(result)
+    }
+
+    pub fn downloads_needed_page(
+        &self,
+        after: Option<&str>,
+    ) -> Result<(Vec<DownloadTicket>, Option<String>)> {
+        if self.sync_mode()? == crate::task_control::SyncMode::OnDemand {
+            return Ok((self.on_demand_downloads()?, None));
+        }
+        if !self.full_sync_ready()? {
+            return Ok((Vec::new(), None));
+        }
+        // Bound *visited rows*, not just matches. With an almost complete
+        // cache a WHERE predicate on missing bodies could hold the writer for
+        // the entire tree. Also bound the more expensive per-node ancestry
+        // checks even when an entire subtree denies access.
+        const ROWS: i64 = 256;
+        const CHECKS: usize = 12;
+        const TRANSFERS: usize = 4;
+        let mut query = self.db.prepare_cached(
+            "SELECT id,remote_version,directory=0 AND deleted=0 AND conflict=0
+                    AND dirty_blob IS NULL AND (blob IS NULL OR local_version IS NOT remote_version)
+             FROM nodes WHERE id>?1 ORDER BY id LIMIT ?2",
+        )?;
+        let mut rows = query.query(params![after.unwrap_or_default(), ROWS])?;
+        let mut tickets = Vec::new();
+        let mut checks = 0;
+        for visited in 1..=ROWS {
+            let Some(row) = rows.next()? else { break };
+            if row.get::<_, bool>(2)? {
+                checks += 1;
+                let ticket = DownloadTicket {
+                    id: row.get(0)?,
+                    version: row.get(1)?,
+                };
+                if !self.cache_release_pending(&ticket)?
+                    && !self.dirty_draft(&ticket.id)?
+                    && !crate::namespace::blocks_upload(&self.db, &ticket.id)?
+                    && !self.download_permission_denied(&ticket.id)?
+                {
+                    tickets.push(ticket);
+                }
+            }
+            if visited == ROWS || checks == CHECKS || tickets.len() == TRANSFERS {
+                return Ok((tickets, Some(row.get(0)?)));
+            }
+        }
+        Ok((tickets, None))
+    }
+
+    fn on_demand_downloads(&self) -> Result<Vec<DownloadTicket>> {
         let mut q = self.db.prepare(DOWNLOAD_CANDIDATES)?;
         let candidates = q
             .query_map([], |r| {

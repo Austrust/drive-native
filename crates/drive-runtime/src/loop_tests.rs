@@ -226,6 +226,141 @@ fn stop_worker(bridge: &Arc<Bridge>, stop: &Arc<AtomicBool>, worker: std::thread
 }
 
 #[test]
+fn full_sync_waits_for_the_bound_session_before_hydrating() {
+    use drive_core::task_control::SyncMode;
+    let (_dir, store) = store_fixture(&[], false);
+    store.lock().unwrap().set_sync_mode("1", SyncMode::Full).unwrap();
+    let (client, peer) = UnixStream::pair().unwrap();
+    let downloads = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let (tx, _rx) = mpsc::channel();
+    let server = {
+        let downloads = downloads.clone();
+        std::thread::spawn(move || download_server(peer, downloads, tx))
+    };
+    let bridge = connect(store.clone(), client);
+    bridge.session_pending.store(true, Ordering::Release);
+    bridge.refresh_cached();
+    assert_eq!(downloads.load(Ordering::SeqCst), 0);
+    bridge.session_pending.store(false, Ordering::Release);
+    bridge.refresh_cached();
+    let expected = if cfg!(feature = "native-research") { 3 } else { 0 };
+    assert_eq!(downloads.load(Ordering::SeqCst), expected);
+    bridge.disconnect();
+    server.join().unwrap();
+}
+
+#[cfg(feature = "native-research")]
+#[test]
+fn full_sync_rechecks_mode_and_user_pins_for_tickets_already_selected() {
+    use drive_core::task_control::SyncMode;
+    let (_dir, store) = store_fixture(&[], false);
+    {
+        let mut s = store.lock().unwrap();
+        s.pin("4", true).unwrap();
+        s.set_sync_mode("1", SyncMode::Full).unwrap();
+    }
+    let (client, mut peer) = UnixStream::pair().unwrap();
+    let server = {
+        let store = store.clone();
+        std::thread::spawn(move || {
+            handshake(&mut peer);
+            let mut downloaded = Vec::new();
+            while let Ok((request, _)) = crate::transport::receive::<Envelope<Command>>(&mut peer) {
+                let Command::Download { node } = request.body else { panic!("expected download") };
+                if downloaded.is_empty() {
+                    store.lock().unwrap().set_sync_mode("1", SyncMode::OnDemand).unwrap();
+                }
+                downloaded.push(node.id.clone());
+                send_content(&mut peer, request.id, node.id, node.version);
+            }
+            downloaded
+        })
+    };
+    let bridge = connect(store.clone(), client);
+    bridge.refresh_cached();
+    bridge.disconnect();
+    assert_eq!(server.join().unwrap(), ["2", "4"]);
+    let s = store.lock().unwrap();
+    assert!(s.open_cached("3").is_err());
+    assert!(s.is_pinned("4").unwrap());
+    assert!(s.downloads_needed().unwrap().is_empty());
+}
+
+#[cfg(feature = "native-research")]
+#[test]
+fn full_sync_uploads_local_edits_and_hydrates_new_files_behind_the_cursor() {
+    use drive_core::{Batch, Change, Event, task_control::SyncMode};
+    let (_dir, store) = store_fixture(&["2"], true);
+    let apply = |from: &str, to: &str, nodes: Vec<Node>| {
+        let mut s = store.lock().unwrap();
+        let events = nodes.into_iter().map(|n| Event {
+            id: format!("{to}-{}", n.id),
+            change: Change::Upsert(n),
+        }).collect();
+        s.receive(&Batch { from: from.into(), to: to.into(), events }).unwrap();
+        s.drain().unwrap();
+    };
+    apply("1", "2", vec![file("5", "D"), file("6", "E"), file("7", "F")]);
+    store.lock().unwrap().set_sync_mode("1", SyncMode::Full).unwrap();
+    let (client, mut peer) = UnixStream::pair().unwrap();
+    let (started, first) = mpsc::channel();
+    let (proceed, resume) = mpsc::channel();
+    let server = std::thread::spawn(move || {
+        handshake(&mut peer);
+        let (upload, body) = crate::transport::receive::<Envelope<Command>>(&mut peer).unwrap();
+        let Command::Upload { mut node, reconcile, mtime, .. } = upload.body else {
+            panic!("local edits must use the upload queue before hydration");
+        };
+        assert_eq!(node.id, "2");
+        assert!(!reconcile && body.is_some());
+        node.version = "v2".into();
+        node.metadata.as_mut().unwrap().mtime = u64::from(mtime.unwrap());
+        send(&mut peer, upload.id, Response::Committed { node });
+        let mut downloads = Vec::new();
+        while let Ok((request, _)) = crate::transport::receive::<Envelope<Command>>(&mut peer) {
+            let Command::Download { node } = request.body else { panic!("expected download") };
+            if downloads.is_empty() {
+                started.send(()).unwrap();
+                resume.recv_timeout(DEADLINE).unwrap();
+            }
+            downloads.push(node.id.clone());
+            send_content(&mut peer, request.id, node.id, node.version);
+        }
+        downloads
+    });
+    let bridge = Arc::new(connect(store.clone(), client));
+    let stop = Arc::new(AtomicBool::new(false));
+    let worker = {
+        let bridge = bridge.clone();
+        let stop = stop.clone();
+        std::thread::spawn(move || {
+            bridge.upload_loop_with(&stop, Duration::from_millis(100), UPLOAD_REFRESH_MAX_INTERVAL)
+        })
+    };
+    first.recv_timeout(DEADLINE).unwrap();
+    // Insert behind the already selected first page, while a transfer owns the
+    // socket. A signal must schedule another pass after reaching the tail.
+    apply("2", "3", vec![file("0", "earlier")]);
+    bridge.signal_upload();
+    proceed.send(()).unwrap();
+    wait_for(|| store.lock().unwrap().cache_availability().unwrap().offline == 7, DEADLINE);
+    let mut updated = file("4", "C.doc");
+    updated.version = "v3".into();
+    apply("3", "4", vec![updated]);
+    bridge.signal_upload();
+    wait_for(|| store.lock().unwrap().open_cached("4").is_ok_and(|h| h.version() == "v3"), DEADLINE);
+    stop_worker(&bridge, &stop, worker);
+    bridge.disconnect();
+    let mut downloads = server.join().unwrap();
+    downloads.sort();
+    assert_eq!(downloads, ["0", "3", "4", "4", "5", "6", "7"]);
+    let s = store.lock().unwrap();
+    assert_eq!(s.pending_operations().unwrap(), 0);
+    assert_eq!(s.open_cached("2").unwrap().version(), "v2");
+    assert!(s.downloads_needed().unwrap().is_empty());
+}
+
+#[test]
 fn confirmed_upload_drains_an_operation_created_mid_cycle() {
     let (_dir, store) = store_fixture(&["2", "3"], true);
     let (client, peer) = UnixStream::pair().unwrap();

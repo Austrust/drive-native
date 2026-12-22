@@ -75,6 +75,17 @@ impl Store {
         {
             return Ok(false);
         }
+        // A page may have been selected before a pause, policy change, or
+        // local write. Revalidate before creating any durable transfer intent.
+        if self.sync_mode()? == crate::task_control::SyncMode::Full {
+            return Ok(self.full_sync_ready()?
+                && !self.cache_release_pending(ticket)?
+                && self.db.query_row(
+                    "SELECT dirty_blob IS NULL AND conflict=0 FROM nodes WHERE id=?1",
+                    [&n.id],
+                    |row| row.get::<_, bool>(0),
+                )?);
+        }
         Ok(self.open_cached(&n.id).is_ok()
             || self.is_pinned(&n.id)?
             || self.has_download_intent(ticket)?)

@@ -1,9 +1,7 @@
 use crate::background::{BackgroundFailure, BackgroundSource};
 use crate::{rpc::Rpc, wire::*};
-#[cfg(test)]
-use drive_core::Store;
 use drive_core::download_jobs::DownloadFailureKind;
-use drive_core::{Change, CommitCategory, DownloadTicket, Node, ReadHandle};
+use drive_core::{Change, CommitCategory, DownloadTicket, Node, ReadHandle, Store};
 use std::{
     collections::HashMap,
     io,
@@ -134,12 +132,19 @@ struct CycleOutcome {
     ran: bool,
     confirmed: usize,
 }
+/// A new remote event can insert an id behind the cursor. Coalesce all wakes
+/// during a pass into one follow-up pass without starving the tail of the tree.
+#[derive(Default)]
+struct DownloadScan {
+    after: Option<String>,
+    rescan: bool,
+}
 /// Idle poll interval of the upload worker. Signals and due retry deadlines
 /// wake the worker earlier.
 const UPLOAD_WAIT_INTERVAL: Duration = Duration::from_secs(1);
 /// Upper bound on how long a hydration refresh may be deferred while uploads
-/// keep progressing. `refresh_cached()` enumerates durable download intent
-/// (pinned, stale, retryable) via `downloads_needed()`, so running it after
+/// keep progressing. Refresh enumerates durable download intent (pinned,
+/// stale, retryable or a full-sync page), so running it after
 /// every confirmed upload made each write pay that scan. Deferring it keeps
 /// the intent durable and bounds its worst-case latency.
 const UPLOAD_REFRESH_MAX_INTERVAL: Duration = Duration::from_secs(5);
@@ -636,6 +641,14 @@ impl Bridge {
             .cache_usage(unix_seconds(), &active)
             .map_err(io::Error::other)
     }
+    pub(crate) fn cache_maintenance_pending(&self) -> bool {
+        self.maintenance
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .cursor
+            .is_some()
+    }
+
     /// Issue #90-A: bounded, restartable cache maintenance.
     ///
     /// The legacy path ran `collect_garbage` + `content_bytes` + an optional
@@ -1969,12 +1982,38 @@ impl Bridge {
     }
 
     pub fn refresh_cached(&self) {
+        let mut scan = DownloadScan::default();
+        loop {
+            self.refresh_page(&mut scan);
+            if scan.after.is_none() || !self.connection().is_connected() {
+                break;
+            }
+        }
+    }
+
+    // A saved policy survives reconnects and binary changes. Wait for this
+    // session's restore binding before issuing a task-wide download request.
+    fn full_sync_deferred(&self, store: &Store) -> bool {
+        (!cfg!(feature = "native-research") || self.session_pending.load(Ordering::Acquire))
+            && !matches!(store.sync_mode(), Ok(drive_core::task_control::SyncMode::OnDemand))
+    }
+
+    fn refresh_page(&self, scan: &mut DownloadScan) {
         #[cfg(test)]
         self.refresh_runs.fetch_add(1, Ordering::Relaxed);
-        let tickets = match self.store.lock().unwrap().downloads_needed() {
-            Ok(t) => t,
-            Err(_) => return,
+        let page = {
+            let store = self.store.lock().unwrap();
+            if self.full_sync_deferred(&store) {
+                *scan = DownloadScan::default();
+                return;
+            }
+            store.downloads_needed_page(scan.after.as_deref())
         };
+        let Ok((tickets, next)) = page else {
+            *scan = DownloadScan::default();
+            return;
+        };
+        scan.after = next.or_else(|| std::mem::take(&mut scan.rescan).then(String::new));
         for ticket in tickets {
             // Issue #50: an excluded path never becomes a cache download, even
             // when a stale transfer intent survived the rule change.
@@ -2367,7 +2406,11 @@ impl Bridge {
             return false;
         }
         let store = self.store.lock().unwrap();
-        if store.is_pinned(&node.id).unwrap_or(true) || store.open_cached(&node.id).is_ok() {
+        if (!self.full_sync_deferred(&store)
+            && matches!(store.sync_mode(), Ok(drive_core::task_control::SyncMode::Full)))
+            || store.is_pinned(&node.id).unwrap_or(true)
+            || store.open_cached(&node.id).is_ok()
+        {
             return false;
         }
         demand.closed = true;
@@ -2579,12 +2622,11 @@ impl Bridge {
         if owner {
             // The flight lock now protects release. Recheck user intent after
             // acquiring it, so an earlier queued pin cannot undo a later release.
-            let background = self
-                .store
-                .lock()
-                .unwrap()
-                .wants_background_download(&ticket)
-                .unwrap_or(false);
+            let background = {
+                let store = self.store.lock().unwrap();
+                !self.full_sync_deferred(&store)
+                    && store.wants_background_download(&ticket).unwrap_or(false)
+            };
             if background {
                 flight.demand.lock().unwrap().keep = true;
             }
@@ -2997,7 +3039,7 @@ impl Bridge {
     /// instead of sitting until the next 1s poll.
     ///
     /// Hydration refreshes are charged against upload progress, because
-    /// `refresh_cached()` enumerates durable download intent. A wake that
+    /// `refresh_page()` enumerates durable download intent. A wake that
     /// produced no upload work refreshes immediately (pins, retries, events and
     /// startup must never wait for the poll), while a productive cycle only
     /// marks the refresh pending and runs it on the next idle tick or after
@@ -3012,6 +3054,8 @@ impl Bridge {
     ) {
         self.signal_upload();
         let mut refresh_pending = false;
+        let mut scan = DownloadScan::default();
+        let mut last_retry_poll = Instant::now();
         let mut pending_since = Instant::now();
         // Set once a cycle confirmed an upload: the next iteration runs it
         // back-to-back without waiting for a wake or the poll timeout.
@@ -3019,7 +3063,7 @@ impl Bridge {
         let mut last_storage_prune = Instant::now();
         while !stop.load(Ordering::Acquire) {
             let mut wake = self.upload_signal.0.lock().unwrap();
-            if !*wake && !drain && !stop.load(Ordering::Acquire) {
+            if !*wake && !drain && scan.after.is_none() && !stop.load(Ordering::Acquire) {
                 wake = self
                     .upload_signal
                     .1
@@ -3037,6 +3081,20 @@ impl Bridge {
             // when a retry deadline is due or the deferred interval elapsed.
             let auto = drain;
             drain = false;
+            if scan.after.is_some() {
+                if !self.connection().is_connected() {
+                    scan = DownloadScan::default();
+                    continue;
+                }
+                // Continuations yield to real signals and timed maintenance,
+                // without enumerating retry records once per metadata page.
+                if !signaled && !auto && last_retry_poll.elapsed() < wait_interval {
+                    self.refresh_page(&mut scan);
+                    continue;
+                }
+                scan.rescan |= signaled;
+            }
+            last_retry_poll = Instant::now();
             // Download deadlines, bounded namespace observation deadlines and
             // the uncertain-upload reconciliation budget. Namespace intent
             // remains durable; its backoff is local to this process. This check
@@ -3066,9 +3124,9 @@ impl Bridge {
                     let mut store = self.store.lock().unwrap();
                     let _ = store.prune_storage();
                 }
-                if refresh_pending && self.connection().is_connected() {
+                if (refresh_pending || scan.after.is_some()) && self.connection().is_connected() {
                     refresh_pending = false;
-                    self.refresh_cached();
+                    self.refresh_page(&mut scan);
                 }
                 continue;
             }
@@ -3099,7 +3157,7 @@ impl Bridge {
             // A wake that produced no upload work is evidence the queue is
             // idle, so refresh without waiting for the poll timeout.
             if self.connection().is_connected() {
-                self.refresh_cached();
+                self.refresh_page(&mut scan);
             }
         }
     }

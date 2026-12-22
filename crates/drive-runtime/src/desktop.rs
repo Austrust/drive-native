@@ -1408,6 +1408,8 @@ struct StoreOverview {
     paused_uploads: i64,
     preview_only: bool,
     writable: bool,
+    sync_mode: drive_core::task_control::SyncMode,
+    full_sync_available: bool,
     permission: drive_core::write_permissions::Policy,
     queue_health: drive_core::namespace_schedule::QueueHealth,
     issue_count: Option<u64>,
@@ -1550,6 +1552,11 @@ fn overview_store(
         paused_uploads,
         preview_only,
         writable,
+        sync_mode: store.sync_mode().map_err(|_| other())?,
+        full_sync_available: cfg!(feature = "native-research")
+            && !preview_only
+            && writable
+            && store.full_sync_available(root).map_err(|_| other())?,
         permission,
         queue_health,
         issue_count,
@@ -1701,6 +1708,8 @@ pub fn overview_measured(service: &Service) -> io::Result<(String, OverviewTimin
         paused_uploads,
         preview_only,
         writable,
+        sync_mode,
+        full_sync_available,
         permission,
         queue_health,
         issue_count,
@@ -1764,6 +1773,7 @@ pub fn overview_measured(service: &Service) -> io::Result<(String, OverviewTimin
         "upload_block":*service.bridge.upload_block.lock().unwrap(),
         "recovery_actions":recovery_actions,
         "mounted":service.mounted.load(Ordering::Acquire),"writable":writable && !preview_only,
+        "sync_mode":sync_mode,"full_sync_available":full_sync_available,
         "writable_source":permission.writable_source,"local_policy":permission.local_policy,
         "server_capability":permission.server_capability,"write_policy_revision":permission.write_policy_revision,
         "configured_writable":service.profile.writable,"preview_only":preview_only,
@@ -1976,6 +1986,38 @@ pub fn directory_permissions(service:&Service,body:&str)->io::Result<String> {
     value["task_id"]=service.profile.task_id.clone().into();value["path"]=q.path.into();
     Ok(value.to_string())
 }
+/// This changes only task-local retention and background download demand.
+/// Local writes continue through the normal journal and upload worker.
+pub fn set_sync_mode(service: &Service, body: &str) -> io::Result<String> {
+    use drive_core::task_control::SyncMode;
+    #[derive(serde::Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Request {
+        schema: u8,
+        task_id: String,
+        sync_mode: SyncMode,
+    }
+    let invalid = || io::Error::new(io::ErrorKind::InvalidInput, "invalid sync mode request");
+    let request: Request = history_request(body).map_err(|_| invalid())?;
+    if request.schema != 1 || request.task_id != service.profile.task_id {
+        return Err(invalid());
+    }
+    let root = &service.profile.scope.file_id;
+    let mut store = service.bridge.store.try_lock().map_err(|_| {
+        io::Error::new(io::ErrorKind::WouldBlock, "sync settings busy")
+    })?;
+    if request.sync_mode == SyncMode::Full
+        && (!cfg!(feature = "native-research") || preview::active(&store, root)?)
+    {
+        return Err(io::Error::other("full sync unavailable"));
+    }
+    store.set_sync_mode(root, request.sync_mode).map_err(io::Error::other)?;
+    drop(store);
+    service.cache_policy_changed();
+    service.bridge.signal_upload();
+    Ok(serde_json::json!({"schema":1,"saved":true,"sync_mode":request.sync_mode}).to_string())
+}
+
 pub fn set_write_policy(service:&Service,body:&str)->io::Result<String> {
     #[derive(serde::Deserialize)] #[serde(deny_unknown_fields)]
     struct Query{task_id:String,expected_revision:u64,local_policy:drive_core::write_permissions::LocalPolicy}
@@ -1984,6 +2026,8 @@ pub fn set_write_policy(service:&Service,body:&str)->io::Result<String> {
     if q.local_policy==drive_core::write_permissions::LocalPolicy::FollowRemote && !cfg!(feature="native-research"){return Err(io::Error::other("writable native protocol release gate is closed"));}
     let store=service.bridge.store.lock().unwrap();
     drive_core::write_permissions::set_local_policy_checked(&store,&service.profile.scope.file_id,q.local_policy,q.expected_revision).map_err(io::Error::other)?;
+    drop(store);
+    service.bridge.signal_upload();
     Ok(serde_json::json!({"saved":true,"remount_required":service.mounted.load(Ordering::Acquire)}).to_string())
 }
 fn pin(service: &Service, path: &str, value: bool) -> io::Result<()> {
@@ -2754,6 +2798,10 @@ impl Desktop {
         let s = self.0.clone();
         local(move || overview(&s)).await
     }
+    async fn set_sync_mode(&self, body: String) -> zbus::fdo::Result<String> {
+        let s = self.0.clone();
+        local(move || set_sync_mode(&s, &body)).await
+    }
     // Intentionally independent of Store/control: snapshot import can hold Store.
     fn get_initialization(&self) -> String {
         initialization(&self.0)
@@ -2900,6 +2948,53 @@ mod readpath_tests {
     }
     fn active(service: &Service) -> HashSet<String> {
         service.bridge.active_downloads().into_iter().collect()
+    }
+
+    #[test]
+    fn full_sync_settings_are_task_bound_writable_only_and_preserve_pause() {
+        use drive_core::write_permissions::{self as permissions, LocalPolicy};
+        let (_dir, service) = fixture();
+        let current = || serde_json::from_str::<serde_json::Value>(&overview(&service).unwrap()).unwrap();
+        let mut request = serde_json::json!({"schema":1, "task_id":service.profile.task_id, "sync_mode":"full"});
+        let set = |body: &serde_json::Value| set_sync_mode(&service, &body.to_string());
+        assert_eq!(current()["sync_mode"], "on_demand");
+        assert_eq!(current()["full_sync_available"], false);
+        assert!(set(&request).is_err());
+        let policy = |policy| {
+            permissions::set_local_policy(&service.bridge.store.lock().unwrap(), "root", policy).unwrap();
+        };
+        policy(LocalPolicy::FollowRemote);
+        if !cfg!(feature = "native-research") {
+            assert!(!current()["full_sync_available"].as_bool().unwrap());
+            assert!(set(&request).is_err());
+            return;
+        }
+        assert_eq!(current()["full_sync_available"], true);
+        for (key, value) in [("schema", 2.into()), ("task_id", "other".into()),
+                             ("sync_mode", "mirror".into()), ("unrecognized", true.into())] {
+            let mut invalid = request.clone();
+            invalid[key] = value;
+            assert!(set(&invalid).is_err());
+        }
+        assert!(set_sync_mode(&service, &"x".repeat(8193)).is_err());
+        assert_eq!(current()["sync_mode"], "on_demand");
+        service.pause().unwrap();
+        let saved: serde_json::Value = serde_json::from_str(&set(&request).unwrap()).unwrap();
+        assert_eq!(saved, serde_json::json!({"schema":1,"saved":true,"sync_mode":"full"}));
+        let paused = current();
+        assert_eq!(paused["sync_mode"], "full");
+        assert_eq!(paused["paused"], true);
+        assert_eq!(paused["cache_availability"]["pinned"], 0);
+        assert!(service.bridge.store.lock().unwrap().downloads_needed().unwrap().is_empty());
+        service.resume().unwrap();
+        assert_eq!(service.bridge.store.lock().unwrap().downloads_needed().unwrap()[0].id, "one");
+        policy(LocalPolicy::ExplicitReadOnly);
+        assert_eq!(current()["sync_mode"], "full");
+        assert_eq!(current()["full_sync_available"], false);
+        request["sync_mode"] = "on_demand".into();
+        let saved: serde_json::Value = serde_json::from_str(&set(&request).unwrap()).unwrap();
+        assert_eq!(saved, serde_json::json!({"schema":1,"saved":true,"sync_mode":"on_demand"}));
+        assert_eq!(current()["sync_mode"], "on_demand");
     }
 
     #[test]

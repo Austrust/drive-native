@@ -1,7 +1,16 @@
 //! Task-local durable controls, independent of credentials and remote state.
 use crate::{Error, Result, Store};
 use rusqlite::OptionalExtension;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
+
+/// Full sync retains the task's cache independently of per-node user pins.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SyncMode {
+    #[default]
+    OnDemand,
+    Full,
+}
 
 /// A `startup-pause-v1.json` handover intent is meaningful only while the
 /// backend handover it was written for is in progress. Anything older than this
@@ -146,6 +155,66 @@ impl Store {
             outcome.auto_resumed = true;
         }
         Ok(outcome)
+    }
+
+    /// Bind the opt-in to the confirmed filesystem root. Old stores have no
+    /// setting, and a replacement root must never inherit the previous choice.
+    pub fn sync_mode(&self) -> Result<SyncMode> {
+        let full: bool = self.db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM metadata m JOIN fs_inodes i ON i.ino=1
+             WHERE m.key='full_sync_root_v1' AND m.value=i.node)",
+            [],
+            |r| r.get(0),
+        )?;
+        Ok(if full {
+            SyncMode::Full
+        } else {
+            SyncMode::OnDemand
+        })
+    }
+
+    pub fn full_sync_available(&self, root: &str) -> Result<bool> {
+        use crate::write_permissions::{self as permissions, Action, Decision};
+        Ok(permissions::filesystem_root(self)?.as_deref() == Some(root)
+            && !self.initialization_writeback_blocked()?
+            && permissions::mount_writable(self, root)?
+            && permissions::decide(self, root, root, Action::List)? != Decision::Deny
+            && self.db.query_row(
+                "SELECT EXISTS(SELECT 1 FROM nodes WHERE id=?1 AND directory=1 AND deleted=0)",
+                [root],
+                |r| r.get::<_, bool>(0),
+            )?)
+    }
+
+    pub(crate) fn full_sync_ready(&self) -> Result<bool> {
+        let Some(root) = crate::write_permissions::filesystem_root(self)? else {
+            return Ok(false);
+        };
+        Ok(!self.sync_paused()? && !self.downloads_paused()? && self.full_sync_available(&root)?)
+    }
+
+    pub fn set_sync_mode(&mut self, root: &str, mode: SyncMode) -> Result<()> {
+        match mode {
+            SyncMode::Full => {
+                if !self.full_sync_available(root)? {
+                    return Err(Error::State(
+                        "full sync requires a ready, writable filesystem root".into(),
+                    ));
+                }
+                self.db.execute(
+                    "INSERT INTO metadata(key,value) VALUES('full_sync_root_v1',?1)
+                     ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                    [root],
+                )?;
+            }
+            SyncMode::OnDemand => {
+                self.db.execute(
+                    "DELETE FROM metadata WHERE key='full_sync_root_v1' AND value=?1",
+                    [root],
+                )?;
+            }
+        }
+        Ok(())
     }
 
     pub fn sync_paused(&self) -> Result<bool> {
