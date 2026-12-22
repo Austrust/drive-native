@@ -532,11 +532,17 @@ impl Bridge {
             .unwrap_or_else(|poison| poison.into_inner())
             .clone()
     }
-    /// Test-only: the live transfer registry, so a desktop JSON render can be
-    /// exercised without a worker or a real flight.
+    /// Keep the returned peer alive while rendering synthetic transfers. The
+    /// offline RPC's reader clears its own registry asynchronously on EOF.
     #[cfg(test)]
-    pub(crate) fn test_transfer_registry(&self) -> Arc<crate::transfers::TransferRegistry> {
-        self.connection().transfers.clone()
+    pub(crate) fn test_transfer_registry(
+        &self,
+    ) -> (Arc<crate::transfers::TransferRegistry>, UnixStream) {
+        let (socket, peer) = UnixStream::pair().unwrap();
+        let rpc = Arc::new(Rpc::new(socket).unwrap());
+        let registry = rpc.transfers.clone();
+        *self.connection.lock().unwrap() = rpc;
+        (registry, peer)
     }
     pub fn transfer_revision(&self) -> u64 {
         self.connection().transfers.revision()

@@ -5010,15 +5010,13 @@ mod readpath_tests {
     #[test]
     fn transfers_answers_while_the_writer_lock_is_held() {
         let (_dir, service) = fixture();
-        service
-            .bridge
-            .test_transfer_registry()
-            .register(
-                7,
-                &crate::wire::Command::Download {
-                    node: node("one", Some("folder"), false),
-                },
-            );
+        let (registry, _peer) = service.bridge.test_transfer_registry();
+        registry.register(
+            7,
+            &crate::wire::Command::Download {
+                node: node("one", Some("folder"), false),
+            },
+        );
         // Historical locked render: lock + transfer_path + JSON assembly.
         let expected = {
             let entries = service.bridge.transfer_entries();
