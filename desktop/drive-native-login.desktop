@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Drive Native login recovery
+Name[zh_CN]=Drive Native 登录后恢复挂载
+Exec=/usr/bin/drive-native --login-recovery
+TryExec=/usr/bin/drive-native
+Icon=drivenative
+Terminal=false
+NoDisplay=true
+X-GNOME-Autostart-enabled=true

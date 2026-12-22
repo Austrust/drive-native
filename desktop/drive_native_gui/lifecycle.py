@@ -3,6 +3,15 @@
 import os
 from PySide6.QtCore import QObject, QProcess, QProcessEnvironment, QTimer, Signal
 from .config import binary, config_path, service_unit
+from .autostart import systemctl_environment
+
+
+def prepare_systemctl(process):
+    """Keep the frozen Qt bundle's libraries out of the host service manager."""
+    environment = QProcessEnvironment()
+    for name, value in systemctl_environment().items():
+        environment.insert(name, value)
+    process.setProcessEnvironment(environment)
 
 
 def _start_detached(process):
@@ -54,6 +63,7 @@ class ServiceLauncher(QObject):
         arguments = (
             ["--user", "enable", "--now", self.unit] if enable else ["--user", "start", self.unit]
         )
+        prepare_systemctl(self.process)
         self.process.start("/usr/bin/systemctl", arguments)
         self.timer.start()
 

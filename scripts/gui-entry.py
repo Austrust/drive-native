@@ -6,6 +6,10 @@ if sys.argv[1:] == ["--unlock-service"]:
     from drive_native_gui.startup import main
 
     raise SystemExit(main())
+elif sys.argv[1:] == ["--login-recovery"]:
+    from drive_native_gui.startup import login_main
+
+    raise SystemExit(login_main())
 elif sys.argv[1:] == ["--verify-runtime"]:
     import json
     import secretstorage

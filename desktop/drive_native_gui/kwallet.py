@@ -213,6 +213,10 @@ class KWalletSession:
         for service, path in self._implementations:
             address = DBusAddress(path, bus_name=service, interface=INTERFACE)
             try:
+                # Let PAM start and unlock the login wallet. Calling localWallet
+                # before it owns the name could auto-activate a locked daemon.
+                if not self.allow_unlock and not _service_running(self._connection, service):
+                    continue
                 _call(self._connection, address, "localWallet", timeout=_PROBE_TIMEOUT)
             except Exception as error:
                 last = error
@@ -242,7 +246,7 @@ class KWalletSession:
             "open",
             "sxs",
             (self.wallet, 0, APPLICATION),
-            timeout=_OPEN_TIMEOUT,
+            timeout=_OPEN_TIMEOUT if self.allow_unlock else _CALL_TIMEOUT,
         )
         handle = int(body[0]) if body else -1
         if handle < 0:

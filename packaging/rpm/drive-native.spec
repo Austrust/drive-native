@@ -62,7 +62,7 @@
 %global __provides_exclude_from ^/usr/lib/drive-native/gui/.*$
 
 Name:           drive-native
-Version:        0.1.0~dev20261203.3
+Version:        0.1.0~dev20261222.1
 Release:        1
 Summary:        Native Synology Drive client for Linux
 License:        MIT
@@ -141,7 +141,7 @@ Requires:       dbus-libs
 # lives in the drive-native-nemo/drive-native-nautilus/drive-native-dolphin
 # subpackages and is installed only when the user asks for it.
 # No gnome-keyring Recommends: under KDE it is not PAM-unlocked (only
-# plasmakwallet-pam auto-unlocks the KDE wallet) and the GUI prefers KWallet
+# pam-kwallet auto-unlocks the KDE wallet) and the GUI prefers KWallet
 # when available; a Secret Service provider is part of a normal desktop install.
 Recommends:     google-noto-sans-cjk-fonts
 Suggests:       drive-native-nemo
@@ -312,6 +312,7 @@ grep -Eq '^[0-9a-f]{40}$' "%{buildroot}/usr/share/doc/drive-native/SOURCE_COMMIT
     exit 1
 }
 test -x "%{buildroot}/usr/bin/drive-native"
+grep -Fxq 'Exec=/usr/bin/drive-native --login-recovery' "%{buildroot}/etc/xdg/autostart/drive-native-login.desktop"
 test -x "%{buildroot}/usr/lib/drive-native/gui/drive-native-gui"
 test -f "%{buildroot}%{gio_moduledir}/libdrive-native-probe.so"
 test ! -e "%{buildroot}/usr/lib/x86_64-linux-gnu"
@@ -384,6 +385,7 @@ fi
 /usr/share/icons/hicolor/scalable/emblems/drivenative-*.svg
 /usr/share/icons/hicolor/scalable/apps/drivenative.svg
 /usr/share/applications/drive-native.desktop
+%config(noreplace) /etc/xdg/autostart/drive-native-login.desktop
 /usr/lib/systemd/user/drive-native.service
 /usr/lib/systemd/user/drive-native-unlock.service
 /usr/lib/systemd/user/drive-native@.service
@@ -403,6 +405,13 @@ fi
 /usr/lib64/qt6/plugins/kf6/overlayicon/libdrive_native_dolphin.so
 
 %changelog
+* Tue Dec 22 2026 Drive Native contributors <noreply@example.invalid> - 0.1.0~dev20261222.1-1
+- Recover enabled mounts after desktop login through the packaged XDG login
+  entry, keep background keyring reads read-only, honor the login-autostart
+  opt-out and isolate host systemctl from bundled libraries.
+- Extend the bounded background unlock wait to 300 s (unit timeout 330 s).
+- Show sync and availability controls in the desktop client.
+
 * Thu Dec 03 2026 Drive Native contributors <noreply@example.invalid> - 0.1.0~dev20261203.3-1
 - Make the program source and the shared installation tree packaging-format
   neutral: both the .deb and the .rpm are built from the same commit, the same
