@@ -170,6 +170,35 @@ fn cache_tick_reruns_on_limit_change_and_skips_without_a_limit() {
 }
 
 #[test]
+fn full_sync_retains_over_limit_bodies_without_repeated_maintenance() {
+    use drive_core::{task_control::SyncMode, write_permissions::{self, LocalPolicy}};
+    let (_dir, service) = fixture();
+    set_limit(&service, 1);
+    {
+        let mut store = service.bridge.store.lock().unwrap();
+        write_permissions::set_local_policy(&store, "root", LocalPolicy::FollowRemote).unwrap();
+        store.set_sync_mode("root", SyncMode::Full).unwrap();
+    }
+    service.cache_policy_changed();
+    let mut state = CacheLoopState::default();
+    assert!(matches!(service.cache_tick(&mut state), CacheTick::Ran(None)));
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while service.bridge.cache_maintenance_pending() {
+        assert!(Instant::now() < deadline);
+        assert!(matches!(service.cache_tick(&mut state), CacheTick::Ran(None)));
+    }
+    assert!(!state.pressure);
+    assert!(matches!(service.cache_tick(&mut state), CacheTick::Skipped));
+    {
+        let mut store = service.bridge.store.lock().unwrap();
+        assert!(store.open_cached("one").is_ok());
+        store.set_sync_mode("root", SyncMode::OnDemand).unwrap();
+    }
+    service.cache_policy_changed();
+    assert!(matches!(service.cache_tick(&mut state), CacheTick::Ran(None)));
+}
+
+#[test]
 fn cache_tick_retries_while_over_target() {
     let (_d, service) = fixture();
     set_limit(&service, 4096);

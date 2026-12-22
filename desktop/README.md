@@ -5,6 +5,7 @@
 - [drive-native-unlock.service](drive-native-unlock.service)
 - [drive-native-unlock@.service](drive-native-unlock@.service)
 - [drive-native.desktop](drive-native.desktop)
+- [drive-native-login.desktop](drive-native-login.desktop)：包级登录恢复入口（`--login-recovery`），说明见 [AUTOSTART.md](../docs/AUTOSTART.md)。
 - [drive-native.service](drive-native.service)
 - [drive-native@.service](drive-native@.service)
 - [drive_native_gui](drive_native_gui/)

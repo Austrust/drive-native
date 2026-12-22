@@ -6,6 +6,8 @@ never block or fail the unlock.  The keyring job is replaced by a recorder, so
 no real keyring (and no real password) is involved.
 """
 
+import os
+import tempfile
 import unittest
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -13,6 +15,7 @@ from unittest.mock import patch
 from PySide6.QtCore import QObject, Signal, QCoreApplication, QEvent
 from PySide6.QtWidgets import QApplication, QCheckBox
 
+from drive_native_gui import autostart
 from drive_native_gui.window import MainWindow
 
 app = QApplication.instance() or QApplication([])
@@ -156,6 +159,20 @@ class UnlockSaveTests(unittest.TestCase):
             checkbox.setChecked(False)
             self.window.configured(dict(PROFILE), "wizard-secret")
             self.assertFalse(self.window.pending_password_remember)
+
+    def test_new_mount_honors_login_opt_out_while_manual_start_never_enables(self):
+        with tempfile.TemporaryDirectory() as home, patch.dict(os.environ, {"XDG_CONFIG_HOME": home}), \
+                patch.object(self.window.launcher, "start") as start:
+            self.window.configured(dict(PROFILE), "wizard-secret")
+            start.assert_called_once_with(enable=True)
+            start.reset_mock()
+            autostart.remove_desktop_entry()
+            self.window.configured(dict(PROFILE), "wizard-secret")
+            start.assert_called_once_with(enable=False)
+            start.reset_mock()
+            autostart.write_desktop_entry(executable="/fake/drive-native")
+            self.assertTrue(self.window.start_mount())
+            start.assert_called_once_with(enable=False)
 
     def test_unlock_dialog_path_saves(self):
         with patch("drive_native_gui.window.QInputDialog.getText", return_value=("dialog-secret", True)):

@@ -1,4 +1,5 @@
 use drive_core::{download_jobs::*, *};
+use drive_core::task_control::SyncMode;
 fn node(version: &str) -> Node {
     Node {
         id: "file".into(),
@@ -31,6 +32,119 @@ fn fixture() -> (tempfile::TempDir, Store) {
     s.install_remote_snapshot(&[root(), node("v1")], "c1", "server")
         .unwrap();
     (d, s)
+}
+
+#[test]
+fn full_sync_persists_across_restart_and_keeps_user_pins_independent() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut s = Store::open(dir.path()).unwrap();
+    assert!(s.set_sync_mode("root", SyncMode::Full).is_err());
+    s.install_remote_snapshot(&[root(), node("v1")], "c1", "server").unwrap();
+    assert_eq!(s.sync_mode().unwrap(), SyncMode::OnDemand);
+    assert!(s.downloads_needed().unwrap().is_empty());
+    assert!(s.set_sync_mode("file", SyncMode::Full).is_err());
+    s.set_sync_mode("root", SyncMode::Full).unwrap();
+    assert!(!s.is_pinned("file").unwrap());
+    assert_eq!(s.downloads_needed().unwrap()[0].id, "file");
+    drop(s);
+
+    let mut s = Store::open(dir.path()).unwrap();
+    assert_eq!(s.sync_mode().unwrap(), SyncMode::Full);
+    assert!(s.wants_background_download(&ticket("v1")).unwrap());
+    s.pin("file", true).unwrap();
+    s.set_sync_mode("root", SyncMode::OnDemand).unwrap();
+    assert!(s.is_pinned("file").unwrap());
+    assert_eq!(s.downloads_needed().unwrap().len(), 1);
+    s.pin("root", true).unwrap();
+    s.set_sync_mode("root", SyncMode::Full).unwrap();
+    s.pin("file", false).unwrap();
+    s.set_sync_mode("root", SyncMode::OnDemand).unwrap();
+    assert!(s.is_pinned("root").unwrap());
+    s.pin("root", false).unwrap();
+    assert!(!s.wants_background_download(&ticket("v1")).unwrap());
+    drop(s);
+    let s = Store::open(dir.path()).unwrap();
+    assert_eq!(s.sync_mode().unwrap(), SyncMode::OnDemand);
+    assert!(s.downloads_needed().unwrap().is_empty());
+}
+
+#[test]
+fn full_sync_protects_existing_and_new_bodies_from_release_and_budget_eviction() {
+    let (_dir, mut s) = fixture();
+    s.ensure_fs_root("root").unwrap();
+    s.set_cache_limit(1).unwrap();
+    s.publish_download(&ticket("v1"), b"old", &sha256(b"old")).unwrap();
+    s.begin_cache_release("file").unwrap();
+    s.set_sync_mode("root", SyncMode::Full).unwrap();
+    assert!(!s.finish_cache_release(&ticket("v1")).unwrap());
+    assert!(s.release("file").is_err());
+    s.install_remote_snapshot(&[root(), node("v2")], "c2", "server").unwrap();
+    assert_eq!(s.downloads_needed().unwrap()[0].version, "v2");
+    s.publish_download(&ticket("v2"), b"new", &sha256(b"new")).unwrap();
+    assert!(s.downloads_needed().unwrap().is_empty());
+    let none = std::collections::HashSet::new();
+    assert_eq!(s.cache_usage(u64::MAX, &none).unwrap().reclaimable_bytes, 0);
+    assert!(s.release_over_limit(u64::MAX, &none, &none, 3, 10).unwrap().0.is_empty());
+    s.set_sync_mode("root", SyncMode::OnDemand).unwrap();
+    assert_eq!(s.open_cached("file").unwrap().version(), "v2");
+    assert_eq!(s.release_over_limit(u64::MAX, &none, &none, 3, 10).unwrap().0, ["file"]);
+}
+
+#[test]
+fn full_sync_rechecks_pause_policy_acl_and_local_writes_before_dispatch() {
+    use write_permissions::{self as permissions, Action, LocalPolicy};
+    let (_dir, mut s) = fixture();
+    s.ensure_fs_root("root").unwrap();
+    s.set_sync_mode("root", SyncMode::Full).unwrap();
+    let t = s.downloads_needed().unwrap().remove(0);
+    s.set_sync_paused(true).unwrap();
+    assert!(s.downloads_needed().unwrap().is_empty());
+    assert!(!s.wants_background_download(&t).unwrap());
+    s.set_sync_paused(false).unwrap();
+    s.set_downloads_paused(true).unwrap();
+    assert!(!s.wants_background_download(&t).unwrap());
+    s.set_downloads_paused(false).unwrap();
+    assert!(s.wants_background_download(&t).unwrap());
+    for (id, action) in [("file", Action::Read), ("root", Action::Traverse)] {
+        permissions::record_observed(&s, "root", id, action, false).unwrap();
+        assert!(s.downloads_needed().unwrap().is_empty());
+        assert!(!s.wants_background_download(&t).unwrap());
+        permissions::reset_observed(&s, "root").unwrap();
+    }
+    permissions::set_local_policy(&s, "root", LocalPolicy::ExplicitReadOnly).unwrap();
+    assert!(!s.full_sync_available("root").unwrap());
+    assert!(!s.wants_background_download(&t).unwrap());
+    s.set_sync_mode("root", SyncMode::OnDemand).unwrap();
+    assert!(s.set_sync_mode("root", SyncMode::Full).is_err());
+    permissions::set_local_policy(&s, "root", LocalPolicy::FollowRemote).unwrap();
+    s.set_sync_mode("root", SyncMode::Full).unwrap();
+    s.save_local("file", b"local").unwrap();
+    assert!(s.downloads_needed().unwrap().is_empty());
+    assert!(!s.wants_background_download(&t).unwrap());
+    assert_eq!(s.pending_operations().unwrap(), 1);
+}
+
+#[test]
+fn full_sync_pages_bound_visited_rows_even_when_nothing_needs_downloading() {
+    let (_dir, mut s) = fixture();
+    let mut nodes = vec![root()];
+    for i in 0..600 {
+        let id = format!("dir-{i:03}");
+        nodes.push(Node { id: id.clone(), name: id, parent: Some("root".into()), ..root() });
+    }
+    nodes.push(node("v1"));
+    s.install_remote_snapshot(&nodes, "c2", "server").unwrap();
+    s.ensure_fs_root("root").unwrap();
+    s.set_sync_mode("root", SyncMode::Full).unwrap();
+    let (first, cursor) = s.downloads_needed_page(None).unwrap();
+    assert!(first.is_empty());
+    assert_eq!(cursor.as_deref(), Some("dir-255"));
+    let (second, cursor) = s.downloads_needed_page(cursor.as_deref()).unwrap();
+    assert!(second.is_empty());
+    assert_eq!(cursor.as_deref(), Some("dir-511"));
+    let (last, cursor) = s.downloads_needed_page(cursor.as_deref()).unwrap();
+    assert_eq!(last[0].id, "file");
+    assert!(cursor.is_none());
 }
 #[test]
 fn definite_read_refusal_survives_restart_without_automatic_retry() {

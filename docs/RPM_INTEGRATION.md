@@ -1,6 +1,6 @@
 # RPM 打包与 Fedora/RHEL 整合
 
-本文记录 `drive-native` 的 RPM 打包方式、目标发行版与实测基线、依赖映射、构建/安装流程及未验证范围。当前状态：**开发版打包实验（0.1.0~dev20261203.3）**，RPM 是新增交付格式，未经过 Fedora/RHEL 发行流程，**未签名**；`.2` 已在真实 Fedora 45 KDE 主机完成覆盖安装、开机自启、零输入自动解锁与 Dolphin 图标验收（§8.3），但 RHEL、签名/仓库场景与长时间运行仍未验证。程序源码与安装树不区分包格式（见 [PACKAGING.md](PACKAGING.md)）：主包把可选的 Nemo/Nautilus/Dolphin 文件管理器集成拆成独立包（主包只 `Suggests`），安装主包不会通过 dnf 弱依赖拉入 Nemo；`.deb` 采用同一模型（`drive-native-nemo` / `drive-native-nautilus` 可选二进制包，见 §5.4）。唯一验收状态仍是 [DELIVERY_GATES](../DELIVERY_GATES.md)；.deb 与桌面验收记录见 [UBUNTU_INTEGRATION.md](UBUNTU_INTEGRATION.md)。
+本文记录 `drive-native` 的 RPM 打包方式、目标发行版与实测基线、依赖映射、构建/安装流程及未验证范围。当前状态：**开发版打包实验（0.1.0~dev20261222.1）**，RPM 是新增交付格式，未经过 Fedora/RHEL 发行流程，**未签名**。本版新增包级 XDG 登录恢复入口、后台只读钱包、300 s/330 s 解锁窗口与宿主机 `systemctl` 环境隔离；本版候选的构建/安装验证尚未完成（§8.6）。上一版 `.3` 的 Ubuntu rpmbuild 记录见 §8.2；`.2` 的真实 Fedora 45 KDE 主机验收（§8.3）与图标修复（§8.4）仍是历史记录，不代表本版候选已通过；RHEL、签名/仓库场景与长时间运行仍未验证。程序源码与安装树不区分包格式（见 [PACKAGING.md](PACKAGING.md)）：主包把可选的 Nemo/Nautilus/Dolphin 文件管理器集成拆成独立包（主包只 `Suggests`），安装主包不会通过 dnf 弱依赖拉入 Nemo；`.deb` 采用同一模型（`drive-native-nemo` / `drive-native-nautilus` 可选二进制包，见 §5.4）。唯一验收状态仍是 [DELIVERY_GATES](../DELIVERY_GATES.md)；.deb 与桌面验收记录见 [UBUNTU_INTEGRATION.md](UBUNTU_INTEGRATION.md)。
 
 ## 1. 目标发行版与实测基线
 
@@ -38,11 +38,13 @@ scripts/stage-linux.sh  <build> <stage>  安装树（/usr/lib/drive-native、/us
 
 两者的关系是**同一输入、独立构建实例**：程序源码、安装树与主包 payload 文件集合一致（Debian 包另有 `changelog.Debian.gz`/`copyright`），**.deb 与 .rpm 的原生二进制与 PyInstaller bundle 不保证逐字节相同**——两者由不同构建过程生成：原生二进制在打包时的 strip/build-id 处理后可能不同，PyInstaller 归档也会带时间戳/元数据；本发布的逐文件实测对照记录在 `VALIDATION.json` 的 `packaging_validation.rpm_deb_payload_diff`。**两种格式使用同一可选集成模型**：主包只保留共享 provider 与状态图标，Nemo/Nautilus/Dolphin 集成分别进入各自的可选包（RPM 子包 / deb 二进制包，详见 §4.4 与 [PACKAGING.md](PACKAGING.md)）；差别只在包管理器元数据与目标发行版工具链（Ubuntu 24.04 为 KF5，暂不构建 Dolphin 插件 deb 包）。staging 树仍是一套（`stage-linux.sh` 始终写入 Nemo/Nautilus 扩展，Dolphin 插件按参数可选）。
 
+**版本号约定**　`debian/changelog`、RPM `Version` 和包内 `BUILD_VERSION` 共用 `0.1.0~dev20261222.1`。GitHub 发布附件的文件名可能将 `~` 转成 `.`。包管理器按包内版本排序，保留 `~` 才能保证开发版低于同版本号的正式版。
+
 `packaging/rpm/drive-native.spec` 是"预 staging 模式"：
 
 - 无 `Source`、无 `BuildRequires`、`%prep`/`%build` 为空，`rpmbuild` 只执行 `%install` 拷贝与打包；
 - staging 树由 `--define '_stagedir <绝对路径>'` 传入，默认 `%{_topdir}/stage`；
-- `%check` 校验 `BUILD_VERSION` 与 spec `Version` 一致、`SOURCE_COMMIT` 为 40 位十六进制，因此 **必须先 bump `debian/changelog`**（`stage-docs.py` 从 changelog 取版本）。
+- `%check` 校验 `BUILD_VERSION` 与 spec `Version` 完全一致、`SOURCE_COMMIT` 为 40 位十六进制，并检查登录恢复入口的 `Exec`；因此 **必须先 bump `debian/changelog`**（`stage-docs.py` 从 changelog 取版本，写入上游形式 `0.1.0~dev20261222.1`）。
 
 RPM 打包路径**不重复运行测试**：`debian/rules` 的 `dh_auto_test`（全量 `cargo test` + GUI 回归）仍是发布测试门禁；`scripts/build-rpm.sh` 只做构建、打包与内容自检。
 
@@ -67,12 +69,12 @@ bash scripts/build-rpm.sh /absolute/output/dir
 
 `build-rpm.sh` 依次：
 
-1. 校验 `GUI_PYTHON`、40 位十六进制 `DRIVE_NATIVE_SOURCE_COMMIT`，以及 spec `Version` 与 `debian/changelog` 版本一致；
+1. 校验 `GUI_PYTHON`、40 位十六进制 `DRIVE_NATIVE_SOURCE_COMMIT`，以及 spec `Version` 与 `debian/changelog` 版本完全一致；
 2. `bash scripts/build-linux.sh <out>/build`；
 3. `bash scripts/stage-linux.sh <out>/build <out>/stage`（RPM 构建同时把 Dolphin 插件带入 staging，见下）；
 4. 把 gio 模块从 `/usr/lib/x86_64-linux-gnu/gio/modules` 重定位到 `/usr/lib64/gio/modules`（spec `%install` 对裸 staging 树也会兜底）；
 5. `rpmbuild -bb`，`_topdir=<out>/rpmbuild`、`_stagedir=<out>/stage`，完整日志在 `<out>/rpm-build.log`；
-6. 复制 4 个 `.rpm` 到输出目录并打印 `RPM_NEVRA`、`RPM_SHA256`、`RPM_FILE`、`SOURCE_COMMIT`、`BUILD_VERSION`、`GITHUB_ASSET_NAME_HINT`（`~`→`.`，仅供 Release 上传命名参考）。
+6. 复制 4 个 `.rpm` 到输出目录并打印 `RPM_NEVRA`、`RPM_SHA256`、`RPM_FILE`、`SOURCE_COMMIT`、`BUILD_VERSION`（共享 staging 树中的上游形式，如 `0.1.0~dev20261222.1`）、`GITHUB_ASSET_NAME_HINT`（`~`→`.`，仅供 Release 上传命名参考）。
 
 RPM 构建还要求 Dolphin KF6 叠加图标插件存在。插件只能在带 KF6 的发行版/容器里编译（Ubuntu `.deb` 构建不产出它），必须在组装 staging 前得到 `libdrive_native_dolphin.so`：
 
@@ -96,16 +98,16 @@ bash scripts/stage-linux.sh "<out>/build" "<out>/stage" /absolute/plugin-out/lib
 
 构建参数一致性：`dh` 会把 `dpkg-buildflags` 的 `RUSTFLAGS`（Ubuntu 24.04 为 `-Cforce-frame-pointers=yes`）、`CFLAGS`/`CXXFLAGS`/`CPPFLAGS`/`LDFLAGS`（加固与可复现 flags）以及 `SOURCE_DATE_EPOCH`（取自 `debian/changelog`）注入 `.deb` 构建环境，而直接调用 cargo/build script 不会继承。`build-rpm.sh` 在对应环境变量未显式设置时用同样的 `dpkg-buildflags`/`dpkg-parsechangelog` 补齐并导出——Rust 代码生成与 C/asm 依赖的加固参数都和同机构的 `.deb` 对齐；显式设置的环境变量不会被覆盖；没有 `dpkg-buildflags` 的构建机（如 Fedora/RHEL）自动跳过该段。
 
-产物文件名固定为 `drive-native[-<子包>]-<Version>-<Release>.x86_64.rpm`。本版一次构建产出 4 个包：
+产物文件名固定为 `drive-native[-<子包>]-<Version>-<Release>.x86_64.rpm`，其中 `<Version>` 是 spec 的 RPM 写法（本版 `0.1.0~dev20261222.1`，与共享 `BUILD_VERSION` 的 `0.1.0~dev20261222.1` 是同一版本）。本版一次构建产出 4 个包：
 
 ```
-drive-native-0.1.0~dev20261203.2-1.x86_64.rpm
-drive-native-nemo-0.1.0~dev20261203.2-1.x86_64.rpm
-drive-native-nautilus-0.1.0~dev20261203.2-1.x86_64.rpm
-drive-native-dolphin-0.1.0~dev20261203.2-1.x86_64.rpm
+drive-native-0.1.0~dev20261222.1-1.x86_64.rpm
+drive-native-nemo-0.1.0~dev20261222.1-1.x86_64.rpm
+drive-native-nautilus-0.1.0~dev20261222.1-1.x86_64.rpm
+drive-native-dolphin-0.1.0~dev20261222.1-1.x86_64.rpm
 ```
 
-RPM 目标 `Release: 1` 不带 `%{?dist}`：包从 Ubuntu 构建机直接产出并作为独立资产分发，不进入 Fedora/RHEL 构建系统，跨主机构建时 EVR 保持一致。主包 NEVRA 为 `drive-native-0.1.0~dev20261203.2-1.x86_64`。
+RPM 目标 `Release: 1` 不带 `%{?dist}`：包从 Ubuntu 构建机直接产出并作为独立资产分发，不进入 Fedora/RHEL 构建系统，跨主机构建时 EVR 保持一致。本版主包 NEVRA 为 `drive-native-0.1.0~dev20261222.1-1.x86_64`；上一版 `.3` 的 RPM 元数据曾使用 `0.1.0~dev20261203.3`，按 RPM 版本比较规则 `0.1.0~dev20261222.1` 更新（升级可用）。
 
 spec 固定 `%global _binary_payload w19.xzdio`，不继承构建机的 rpm 宏：Ubuntu 24.04 的 rpm 默认 gzip/9，同一 staging 树实测 **73,526,191 B**；改为 xz/19 后 **49,213,525 B（−33%）**，`rpm -K` digests OK、`PAYLOADCOMPRESSOR=xz FLAGS=19`、`rpm2cpio | cpio -t` 正常。固定压缩宏也保证包体不随构建机 rpm 配置漂移。
 
@@ -117,9 +119,9 @@ spec 固定 `%global _binary_payload w19.xzdio`，不继承构建机的 rpm 宏�
 - 主包打包文件不含 Ubuntu multiarch 路径（`x86_64-linux-gnu`），也不含 `/usr/share/nemo-python/`、`/usr/share/nautilus-python/`、`/usr/lib64/qt6/plugins/kf6/overlayicon/`；
 - 子包文件齐全：`drive-native-nemo` 含 Nemo 扩展、`drive-native-nautilus` 含 Nautilus 扩展、`drive-native-dolphin` 含 `libdrive_native_dolphin.so`，且子包依赖含 `nemo-python`/`nautilus-python`/`kf6-kio-core-libs` 等；
 - 主包 `Requires`/`Recommends` 不含 `nemo-python`、`nautilus-python`、`gnome-keyring`、`python3-gobject`；三个文件管理器子包只出现在 `Suggests` 中（用 `rpm -qp --suggests` 单独检查，不要和 `--requires` 混判）；
-- 安装树身份：`/usr/share/doc/drive-native/SOURCE_COMMIT` 等于传入的 source commit，`BUILD_VERSION` 等于 spec `Version`；
+- 安装树身份：`/usr/share/doc/drive-native/SOURCE_COMMIT` 等于传入的 source commit，`BUILD_VERSION` 与 spec `Version` 完全一致（共享 staging 树写上游形式 `0.1.0~dev20261222.1`）；
 - `Requires` 不含 GUI bundle 泄漏（`libQt*`/`PySide*`/`shiboken`/`libpython*`/`python3dist`）；
-- 主包必需文件存在：`/usr/bin/drive-native`、`/usr/lib/drive-native/gui/drive-native-gui`、`/usr/lib64/gio/modules/libdrive-native-probe.so`、`/usr/share/drive-native/filemanager/drive_native_provider.py`、`/usr/lib/systemd/user/drive-native.service` 等；
+- 主包必需文件存在：`/usr/bin/drive-native`、`/usr/lib/drive-native/gui/drive-native-gui`、`/usr/lib64/gio/modules/libdrive-native-probe.so`、`/usr/share/drive-native/filemanager/drive_native_provider.py`、`/usr/lib/systemd/user/drive-native.service`、`/etc/xdg/autostart/drive-native-login.desktop` 等；
 - 显式 `Requires` 均出现在包的依赖中。
 
 ## 4. 安装布局
@@ -138,6 +140,7 @@ spec 固定 `%global _binary_payload w19.xzdio`，不继承构建机的 rpm 宏�
 | `/usr/lib64/qt6/plugins/kf6/overlayicon/libdrive_native_dolphin.so` | Dolphin/KF6 叠加状态图标插件 | `drive-native-dolphin` |
 | `/usr/share/icons/hicolor/scalable/{emblems,apps}/` | 6 个状态 emblem + `drivenative.svg` | 主包（子包共用） |
 | `/usr/share/applications/drive-native.desktop` | 桌面入口 | 主包 |
+| `/etc/xdg/autostart/drive-native-login.desktop` | 包级 XDG 登录恢复入口（`Exec=/usr/bin/drive-native --login-recovery`；`%config(noreplace)`）；用户可用同名 `Hidden=true` 覆盖禁用 | 主包 |
 | `/usr/lib/systemd/user/{drive-native,drive-native-unlock,drive-native@,drive-native-unlock@}.service` | 用户单元（**只安装，不启用**） | 主包 |
 | `/usr/share/doc/drive-native/` | `LICENSE`、`sproto-LICENSE`、构建提交/版本、文档、`gui-dependencies.txt`、`gui-requirements.lock` | 主包 |
 
@@ -155,7 +158,19 @@ spec 固定 `%global _binary_payload w19.xzdio`，不继承构建机的 rpm 宏�
 
 ### 4.2 systemd 用户单元
 
-四个用户单元只安装到 `/usr/lib/systemd/user/`，**安装/升级/卸载均不启用、不启动**，与 `debian/rules` 里 `override_dh_installsystemduser` 的语义一致：GUI 在账号配置完成后才由用户显式启用单元；升级还需要 FSD/worker/GUI 成对切换。卸载不会删除用户配置、缓存或待写内容。
+四个用户单元只安装到 `/usr/lib/systemd/user/`，**安装/升级/卸载均不启用、不启动**，与 `debian/rules` 里 `override_dh_installsystemduser` 的语义一致：GUI 在账号配置时启用单元（新挂载是否自动启用取决于用户是否已明确关闭登录自启），启动/重试按钮本身不再改变 enabled 状态；升级还需要 FSD/worker/GUI 成对切换。卸载不会删除用户配置、缓存或待写内容。
+
+**登录恢复入口**：包同时把 `/etc/xdg/autostart/drive-native-login.desktop`（`%config(noreplace)`，deb 由
+debhelper 按 `/etc` 自动标记 conffile）安装到系统级 XDG autostart 目录。桌面登录时执行
+`/usr/bin/drive-native --login-recovery`；该入口只处理已 enabled 的挂载单元（fsd 已 active 时重启解锁辅助单元，
+否则启动挂载单元），不 enable 单元、不打开窗口/托盘、不访问钱包；用户关闭 GUI 登录自启时写入
+`~/.config/autostart/drive-native-login.desktop` 的 `Hidden=true` 覆盖来停用它。完整交互、边界和排查见
+[AUTOSTART.md](AUTOSTART.md)，凭据/解锁见 [FEDORA_KDE_KEYRING.md](FEDORA_KDE_KEYRING.md)。
+
+两个解锁单元的 `TimeoutStartSec=330`，后台解锁内部上限 300 s；后台读取凭据固定 `allow_unlock=False`（只读，
+不打开/激活 KWallet、不迁移、不弹窗）。GUI 的 `systemctl` QProcess 与登录恢复的 `run_command` 会清理
+PyInstaller bundle 注入的 `LD_LIBRARY_PATH`（frozen 时恢复 `LD_LIBRARY_PATH_ORIG` 或移除），避免宿主
+`systemctl` 加载 bundle 内的 OpenSSL。
 
 ### 4.3 strip 策略
 
@@ -171,7 +186,7 @@ RPM 拆成主包 + 3 个可选子包；deb 拆成主包 + 2 个可选二进制�
 
 | 包 | 文件 | 依赖 |
 |---|---|---|
-| `drive-native`（主包） | 二进制、GUI、GIO 模块、hicolor 图标、desktop、systemd 用户单元、共享 provider | 见 §5；对三个子包只 `Suggests` |
+| `drive-native`（主包） | 二进制、GUI、GIO 模块、hicolor 图标、desktop、`/etc/xdg/autostart/drive-native-login.desktop`、systemd 用户单元、共享 provider | 见 §5；对三个子包只 `Suggests` |
 | `drive-native-nemo` | `/usr/share/nemo-python/extensions/drive_native_nemo.py` | `drive-native = <EVR>`、`nemo-python`、`python3-gobject` |
 | `drive-native-nautilus` | `/usr/share/nautilus-python/extensions/drive_native_nautilus.py` | `drive-native = <EVR>`、`nautilus-python`、`python3-gobject` |
 | `drive-native-dolphin` | `/usr/lib64/qt6/plugins/kf6/overlayicon/libdrive_native_dolphin.so` | `drive-native = <EVR>`、`kf6-kio-core-libs`；`Supplements: dolphin` |
@@ -180,6 +195,7 @@ RPM 拆成主包 + 3 个可选子包；deb 拆成主包 + 2 个可选二进制�
 
 - 子包都版本锁定主包：扩展通过 D-Bus 与已安装的 fsd/worker 通信，并 import 主包的共享 provider。
 - 主包不再包含 Nemo/Nautilus 扩展文件。安装主包不会安装任何文件管理器或 Python 绑定：`Suggests` 是 hint，dnf 默认不安装（§5）。
+- 主包包含系统级登录恢复入口 `/etc/xdg/autostart/drive-native-login.desktop`（不是 systemd 系统单元）；`.deb` 由 `debian/rules` 从同一 staging 树复制进主包。安装包不会启用任何用户单元。
 - `drive-native-dolphin` 的 `Supplements: dolphin` 是**反向**弱依赖：当 Dolphin 已安装且插件包可从已启用的软件仓库解析时，dnf 可能自动带入插件（fedora:45 / dnf5 5.4.8 实测会带入；不同 dnf 版本与仓库状态存在差异，不能保证）。**本批以独立 RPM 文件分发，本地文件安装无法解析 `Supplements`**，因此主机验收与文档命令都必须显式安装 `drive-native-dolphin`，不能依赖自动带入。主包对插件的正向关系仍只是 `Suggests`；只安装主包、不装 Dolphin 的系统不会因此装上 Dolphin。
 - Dolphin 通过 `KPluginMetaData::findPlugins("kf6/overlayicon")` + `QPluginLoader` 发现插件，接受无 JSON 元数据的 `.so`，因此子包只安装那一个 `.so`，不额外安装 `.json`/helper；插件运行时不写任何文件。
 - `Requires: kf6-kio-core-libs` 是 KIO 的运行时库包（提供 `libKF6KIOCore.so.6`；Fedora 把 KIO 拆成 core/core-libs/devel 等子包，运行时库在 `kf6-kio-core-libs`）。插件对 `libQt6Core`/`libQt6DBus`/`libKF6*` 的库依赖由 rpmbuild 自动 soname 依赖补充。
@@ -242,11 +258,13 @@ PyInstaller bundle 内的 Qt/Python/shiboken 私有库不进入 `Requires`/`Prov
 | Nemo 集成 | `drive-native-nemo`（子包 `Requires` `nemo-python`、`python3-gobject`） | 主包 `Suggests` | 显式安装子包才拉 `nemo-python`（Nemo 本体由它带入）；安装主包不会 |
 | Nautilus 集成 | `drive-native-nautilus`（子包 `Requires` `nautilus-python`、`python3-gobject`） | 主包 `Suggests` | 同上；RHEL 10 的 `nautilus-python` 来自 EPEL |
 | Dolphin 集成 | `drive-native-dolphin`（子包 `Requires` `kf6-kio-core-libs`；`Supplements: dolphin`） | 主包 `Suggests` + 子包反向 weak 依赖 | 本批独立 RPM 必须显式安装子包；包进入仓库后 dnf 可能通过 `Supplements` 自动带入（不保证，见 §5.3）；GNOME 主机不受影响 |
-| 凭据钥匙串 | 不再声明 | — | 打包侧已移除 `gnome-keyring` `Recommends`。KDE 下 GUI 优先使用 KWallet（`kdewallet`，由 `plasmakwallet-pam` 随登录自动解锁）；Secret Service 只作为 GNOME/其他桌面与 KWallet 不可用时的回退 |
+| 凭据钥匙串 | 不再声明 | — | 打包侧已移除 `gnome-keyring` `Recommends`。KDE 下 GUI/后台优先使用 KWallet（`kdewallet`，由 Fedora 包 `pam-kwallet` 随登录自动解锁）；Secret Service 只作为 GNOME/其他桌面与 KWallet 不可用时的回退。主包不声明 `pam-kwallet` 依赖 |
 
-gnome-keyring 变化：KDE Plasma 由 `plasmakwallet-pam` 在登录时自动解锁 KDE 钱包（`kdewallet`），而 `gnome-keyring` 在 SDDM/KDE 下没有 PAM 自动解锁。旧版 `Recommends: gnome-keyring` 恰好把它装进 KDE 主机，导致后台 unlock 服务读不到凭据、每次开机都要重输 NAS 密码（对应问题 #2）。本版 GUI 在 KDE 下优先使用 KWallet（随登录自动解锁），Secret Service 仅作 GNOME/其他桌面的主路径以及 KWallet 不可用时的回退；打包侧不再推荐任何钥匙串实现，Secret Service 提供方通常由桌面环境自带。
+gnome-keyring 变化：KDE Plasma 由 Fedora 包 **`pam-kwallet`**（PAM 模块 `pam_kwallet5.so`）在登录时自动解锁 KDE 钱包（`kdewallet`），而 `gnome-keyring` 在 SDDM/KDE 下没有 PAM 自动解锁。旧版 `Recommends: gnome-keyring` 恰好把它装进 KDE 主机，导致后台 unlock 服务读不到凭据、每次开机都要重输 NAS 密码（对应问题 #2）。本版 GUI 在 KDE 下优先使用 KWallet（随登录自动解锁），Secret Service 仅作 GNOME/其他桌面主路径以及 KWallet 不可用时的回退；打包侧不再推荐任何钥匙串实现，Secret Service 提供方通常由桌面环境自带。
 
-升级边界：从旧版（凭据保存在 `gnome-keyring`）升级后，**第一次启动可能仍需手动输入一次 NAS 密码**——旧凭据在 gnome-keyring 中，KDE 下该钥匙环不会随登录 PAM 自动解锁，而回退读取是非交互的（不会弹窗要钥匙环密码）；在 GUI 中成功输入一次后，新版会把凭据保存到系统钱包（KDE 为 KWallet），之后重启登录应自动解锁。
+**`pam-kwallet` 是运行前提而非包依赖**：KDE 用户应确认系统已安装 `pam-kwallet`，且实际登录管理器（SDDM/plasmalogin 等）的 PAM auth/session 栈启用了钱包模块，并且钱包密码与登录密码一致。主包不声明该依赖，避免把 KDE 钱包/登录栈依赖带入 GNOME 等其他桌面；KWallet 缺失或被禁用时按 Secret Service 回退处理，此时 KDE 下 `gnome-keyring` 的锁定问题仍可能存在。
+
+升级边界：从旧版（凭据保存在 `gnome-keyring`）升级后，**第一次启动可能仍需手动输入一次 NAS 密码**——旧凭据在 gnome-keyring 中，KDE 下该钥匙环不会随登录 PAM 自动解锁，而回退读取是非交互的（不会弹窗要钥匙环密码）。本版后台解锁/登录恢复固定 `allow_unlock=False`（只读，不打开/激活钱包、不迁移、不弹窗），因此**迁移只会在 GUI 中发生**：在 GUI 中成功输入一次密码后，新版把凭据保存到系统钱包（KDE 为 KWallet）；条件满足时 GUI 自动读取也可 best-effort 迁移旧条目。之后重启登录应自动解锁。登录恢复入口在升级后即使没有托盘文件也会恢复已 enabled 的挂载，但解锁仍受上述迁移边界约束；详见 [FEDORA_KDE_KEYRING.md](FEDORA_KDE_KEYRING.md)。
 
 ### 5.3 不照搬 deb 包名
 
@@ -272,7 +290,7 @@ gnome-keyring 变化：KDE Plasma 由 `plasmakwallet-pam` 在登录时自动解�
 
 ### 5.4 两种格式统一的解耦模型
 
-`.deb` 与 `.rpm` 使用同一模型：主包只装程序本身，不依赖、不推荐任何文件管理器或其 Python 绑定；Nemo/Nautilus 集成进入可选包 `drive-native-nemo` / `drive-native-nautilus`，主包只 `Suggests`。因此安装主包（无论 deb 还是 rpm）都不会拉入 Nemo、Nautilus 或 gnome-keyring。
+`.deb` 与 `.rpm` 使用同一模型：主包只装程序本身，不依赖、不推荐任何文件管理器或其 Python 绑定；Nemo/Nautilus 集成进入可选包 `drive-native-nemo` / `drive-native-nautilus`，主包只 `Suggests`。因此安装主包（无论 deb 还是 rpm）都不会拉入 Nemo、Nautilus 或 gnome-keyring。两种格式的主包也都安装系统级登录恢复入口 `/etc/xdg/autostart/drive-native-login.desktop`（RPM `%config(noreplace)`，deb 由 debhelper 按 `/etc` 自动作为 conffile）；它只恢复已 enabled 的用户单元，不启用单元、不访问钱包。
 
 差异仅在目标发行版工具链：Ubuntu 24.04 是 KF5 桌面，而本项目的 Dolphin 叠加图标插件基于 KF6，因此该发行版构建的 `.deb` 不提供 `drive-native-dolphin`（在 KF6 发行版上构建 deb 时可同样提供，插件源码相同）。deb 的拆分在 `debian/rules` 的 `override_dh_auto_install` 中完成，与 RPM 的 `%files` 划分保持一一对应。
 
@@ -283,19 +301,22 @@ gnome-keyring 变化：KDE Plasma 由 `plasmakwallet-pam` 在登录时自动解�
 sha256sum -c SHA256SUMS          # 发布资产清单
 
 # 只装主程序：不会安装 Nemo/Nautilus/Dolphin 或它们的 Python 绑定
-sudo dnf install ./drive-native-0.1.0~dev20261203.2-1.x86_64.rpm
+sudo dnf install ./drive-native-0.1.0~dev20261222.1-1.x86_64.rpm
 
 # 可选：按桌面环境安装文件管理器集成（需要文件管理器本身已安装）
-sudo dnf install ./drive-native-nemo-0.1.0~dev20261203.2-1.x86_64.rpm      # Nemo 用户
-sudo dnf install ./drive-native-nautilus-0.1.0~dev20261203.2-1.x86_64.rpm  # Nautilus 用户
-sudo dnf install ./drive-native-dolphin-0.1.0~dev20261203.2-1.x86_64.rpm   # KDE/Dolphin 用户
+sudo dnf install ./drive-native-nemo-0.1.0~dev20261222.1-1.x86_64.rpm      # Nemo 用户
+sudo dnf install ./drive-native-nautilus-0.1.0~dev20261222.1-1.x86_64.rpm  # Nautilus 用户
+sudo dnf install ./drive-native-dolphin-0.1.0~dev20261222.1-1.x86_64.rpm   # KDE/Dolphin 用户
 
 rpm -q drive-native drive-native-dolphin   # NEVRA
 rpm -ql drive-native | head                # 主包文件清单
+rpm -ql drive-native | grep '/etc/xdg/autostart/drive-native-login.desktop'
 rpm -qpR ./drive-native-dolphin-*.rpm      # 子包依赖
 ```
 
-安装后从应用菜单打开 Drive Native，首次配置连接地址、证书服务器名称与账号，并选择同步目录。凭据保存到系统钥匙串：KDE 下优先 KWallet（登录时由 `plasmakwallet-pam` 自动解锁），其他桌面走 Secret Service；两者都不可用时 GUI 走降级路径并给出提示。主包不再通过 `Recommends` 安装 `gnome-keyring`。
+安装后从应用菜单打开 Drive Native，首次配置连接地址、证书服务器名称与账号，并选择同步目录。凭据保存到系统钥匙串：KDE 下优先 KWallet（登录时由 Fedora 包 `pam-kwallet` 自动解锁），其他桌面走 Secret Service；两者都不可用时 GUI 走降级路径并给出提示。主包不再通过 `Recommends` 安装 `gnome-keyring`，也不声明 `pam-kwallet` 依赖。
+
+**登录恢复入口**：包安装 `/etc/xdg/autostart/drive-native-login.desktop`，桌面登录时执行 `/usr/bin/drive-native --login-recovery`。它只处理已 enabled 的挂载用户单元，不会 enable 单元、不打开窗口或托盘、不访问钱包；用户关闭登录自启时 GUI 写入 `~/.config/autostart/drive-native-login.desktop` 的 `Hidden=true` 覆盖。仅删除托盘文件不再等于关闭登录挂载恢复；升级后第一次登录可能先启动挂载但停留在锁定状态，待 GUI 手动解锁/迁移一次后后续登录零输入。完整行为与开关三态见 [AUTOSTART.md](AUTOSTART.md)。
 
 从旧版 RPM（`0.1.0~dev20261118.1` 及更早）升级：旧版的 `Recommends: nemo-python` 可能已经把 Nemo（以及 `gnome-keyring`）装进系统。升级只替换包内容，**不会自动卸载**这些包；确认不再需要后可手动清理：
 
@@ -307,7 +328,7 @@ sudo dnf remove nemo nemo-python     # 删掉旧版顺带安装的 Nemo 及扩�
 
 升级：保存并关闭挂载内正在编辑的文件，暂停后安装新包；FSD/worker/GUI 必须成对切换。子包与主包版本锁定，升级主包时需同时升级已安装的子包（dnf 安装同一批 RPM 会一起解析）。
 
-**升级后的凭据边界**：从旧版（凭据保存在 `gnome-keyring`）升级到本版后，第一次启动可能仍需手动输入一次 NAS 密码（旧钥匙环在 KDE 下不会 PAM 自动解锁，回退读取为非交互，不会弹钥匙环解锁对话框）；在 GUI 中成功输入一次后，新版把凭据保存到系统钱包（KDE 为 KWallet），之后重启登录应能自动解锁，不再要求输入。
+**升级后的凭据边界**：从旧版（凭据保存在 `gnome-keyring`）升级到本版后，第一次启动可能仍需手动输入一次 NAS 密码（旧钥匙环在 KDE 下不会 PAM 自动解锁，回退读取为非交互，不会弹钥匙环解锁对话框）；后台解锁/登录恢复在本版固定只读，不会打开或迁移钱包，**因此必须打开 GUI 完成一次手动解锁/保存**（或条件满足时由 GUI 自动读取迁移），之后重启登录应能自动解锁，不再要求输入。300 s/330 s 只决定后台自动尝试何时结束，不会完成迁移。
 
 卸载：
 
@@ -316,12 +337,13 @@ sudo dnf remove drive-native           # 主包；同时卸载依赖它的子包
 sudo dnf remove drive-native-nemo      # 或只卸载某个可选子包
 ```
 
-卸载只刷新 GIO 模块缓存，不删除用户配置、用户数据库、缓存或待写内容；用户 systemd 单元从未被包安装启用，需要时由用户自行 `systemctl --user disable`。
+卸载只刷新 GIO 模块缓存并移除包安装的系统级 `/etc/xdg/autostart/drive-native-login.desktop`；不删除用户配置、用户数据库、缓存或待写内容。用户级 `~/.config/autostart/drive-native-{tray,login}.desktop` 不会被包卸载删除，需要时请手工清理；用户 systemd 单元从未被包安装启用，需要时由用户自行 `systemctl --user disable`。
 
 ## 7. 限制与未验证项
 
 - **未签名**：没有 GPG 签名，也没有经过 Fedora/RHEL 签名流程；下载后请用发布资产 `SHA256SUMS` 校验。
-- **真实主机验收范围**：本版已在真实 Fedora 45 KDE 主机完成覆盖安装、开机自启、零输入自动解锁与 Dolphin 图标目视验收（§8.3）；仍未在 RHEL 10+、未签名/仓库场景、SELinux 收尾策略及长时间运行方面验证。
+- **真实主机验收范围（历史）**：`0.1.0~dev20261203.2` 曾在真实 Fedora 45 KDE 主机完成覆盖安装、开机自启、零输入自动解锁与 Dolphin 图标目视验收（§8.3）；该记录不代表本版候选（`0.1.0~dev20261222.1`）已通过。本版候选的构建/安装验证见 §8.6，当前待完成；RHEL 10+、未签名/仓库场景、SELinux 收尾策略及长时间运行仍未验证。
+- **本版新增行为尚待 Fedora 候选包验证**：包级登录恢复入口、登录自启开关与禁用覆盖语义、后台只读钱包、300 s/330 s 解锁窗口、宿主机 `systemctl` 环境隔离，以及包内版本一致性，均须在构建后的候选包与真实 KDE 会话中验证。不得用 `.2` 的历史验收替代本版验证。
 - **不是发行版包**：未进入 Fedora Koji/Copr 或 RHEL 构建系统，不提供 debuginfo、源 RPM、updateinfo 或自动更新通道。
 - **GUI 系统库依赖是实测 ELF 分析 + 发行版名称映射，而非逐发行版安装验证**：按 staging 树区分「bundle 自带」与「必须由系统提供」（§5.2），各发行版 Qt/GIO 版本差异仍可能改变实际加载路径；若目标机 GUI 启动报缺库，请以 `ldd /usr/lib/drive-native/gui/drive-native-gui` 与 bundle 内 `ldd` 结果为准并反馈。
 - **RHEL 8/9 不支持**（glibc 2.39 下限）；aarch64 未打包；未测试 Wayland-only 会话（Qt xcb 依赖仍是硬依赖）。
@@ -331,7 +353,10 @@ sudo dnf remove drive-native-nemo      # 或只卸载某个可选子包
 - **`Suggests` 是 hint**：命令行 dnf 不会自动安装，GUI 软件中心可能将其显示为"推荐附加组件"；用户可用 `dnf install drive-native-<desktop>` 显式安装。
 - **Ubuntu 24.04 的 `.deb` 不含 `drive-native-dolphin`**（该发行版是 KF5 桌面，插件需要 KF6；主包与 Nemo/Nautilus 集成不受影响）。
 - **升级后首次启动可能仍需手动输入一次 NAS 密码**：旧版把凭据放在 `gnome-keyring`，KDE 下该钥匙环不会随登录 PAM 自动解锁，且回退读取是非交互的（锁定的旧条目读不到）；新版在 GUI 中首次成功输入后改用 KWallet（KDE）/Secret Service，之后重启应自动解锁。这是迁移边界，不是每次开机都需要输入。
-- **升级路径**：已在真实主机做过 `.1` → `.2` 覆盖安装（同在本批内）。从更早的 `0.1.0~dev20261118.1` 单包升级时，Nemo/Nautilus 扩展文件会从主包移入可选包，`dnf`/`apt` 不会自动卸载旧版曾作为弱依赖拉入的 `nemo-python`/`gnome-keyring`（见 §6 的清理命令）。
+- **升级路径**：历史主机验收做过 `.1` → `.2` 覆盖安装；`.3` 构建记录见 §8.2，但未做真实主机验收；`.3` → 本版候选的覆盖升级尚未验证。从更早的 `0.1.0~dev20261118.1` 单包升级时，Nemo/Nautilus 扩展文件会从主包移入可选包，`dnf`/`apt` 不会自动卸载旧版曾作为弱依赖拉入的 `nemo-python`/`gnome-keyring`（见 §6 的清理命令）。
+- **登录自启与禁用语义**：本版起系统级登录恢复入口会恢复已 enabled 的挂载单元，即使没有托盘文件；仅删除托盘文件不再等于关闭登录挂载恢复。设置开关只清理应用自己模板的用户级 `Hidden=true` 覆盖；用户自定义同名覆盖会压制登录恢复但可能不被设置页三态反映。旧版仅删托盘/禁用单元而关闭的用户升级后应在设置页执行一次关闭以写入覆盖。详见 [AUTOSTART.md](AUTOSTART.md)。
+- **KDE 钱包自动解锁前提**：需要 Fedora 包 `pam-kwallet`（PAM 模块 `pam_kwallet5.so`）并已在登录管理器 PAM 栈生效；主包不声明该依赖。缺失/禁用时回退 Secret Service，KDE 下首次仍需 GUI 手动输入一次。
+- **自动解锁的退出语义**：后台解锁内部 300 s 超时后记录原因并以 0 退出（unit 不反复失败重启）；凭据被拒绝或 Unlock 结果不明确时以 1 退出并停止自动尝试。后台不弹窗；GUI 负责提示与手动解锁。
 
 ## 8. 远端构建验证记录
 
@@ -351,7 +376,7 @@ sudo dnf remove drive-native-nemo      # 或只卸载某个可选子包
 
 > 本表只记录构建机上的打包结果；不代表安装/桌面/NAS 验收。发布构建会从最终 release commit 重新执行 `scripts/build-rpm.sh`，实际 `RPM_SHA256`、NEVRA 与体积以发布资产 `SHA256SUMS` / `VALIDATION.json` 为准。
 
-### 8.2 当前版本 0.1.0~dev20261203.3（格式中立安装树，Ubuntu rpmbuild）
+### 8.2 上一版 0.1.0~dev20261203.3（格式中立安装树，Ubuntu rpmbuild）
 
 本版按"源码/安装树与包格式无关"重构（见 [PACKAGING.md](PACKAGING.md)），RPM 与 deb 由同一份提交、同一套 staging 树构建；RPM 侧包拆分不变，新增 Nemo/Nautilus 子包的 `Supplements` 反向弱依赖。构建记录：
 
@@ -389,7 +414,7 @@ sudo dnf remove drive-native-nemo      # 或只卸载某个可选子包
 | 图标命名与打包 | `rpm2cpio` 解包 + KDE 图标查找环境对照 | **PASS**：主包含 6 个 `drivenative-*.svg` emblem + `apps/drivenative.svg`，旧 `drive-native*.svg` 为 0；desktop entry 与 autostart 模板 `Icon=drivenative`；Qt（KDE platform theme/breeze）下新名解析到本包 SVG、旧名负向对照解析到 Breeze `drive`（见 §8.4） |
 | 真实 Fedora 主机安装/升级/卸载 | — | **未验证**（容器内等价冒烟已完成；升级路径见 §7） |
 
-### 8.3 真实 Fedora 45 KDE 主机验收（本批，PASS）
+### 8.3 真实 Fedora 45 KDE 主机验收（历史：0.1.0~dev20261203.2，PASS）
 
 在目标机 `cao-emhd`（Fedora 45 KDE Plasma，真实 NAS 同步）上覆盖安装本版主包 + `drive-native-dolphin` 子包后完成两轮验收：
 
@@ -415,9 +440,37 @@ sudo dnf remove drive-native-nemo      # 或只卸载某个可选子包
 
 这两处只影响构建脚本的校验输出，不影响 spec 或包内容；最终发布构建使用修复后的脚本。
 
+### 8.6 当前候选 0.1.0~dev20261222.1（验收清单）
+
+本节只记录本版候选的**待验证范围**，构建/安装/桌面验证结果在完成后补充；在此之前不得视为已通过。
+
+本版相对上一版 `.3` 的主要变化：
+
+- 新增包级 `/etc/xdg/autostart/drive-native-login.desktop` → `drive-native --login-recovery`，只恢复已 enabled 的挂载单元并重启/调度解锁辅助单元；
+- 登录自启开关 `enable/disable` 单元并写/删用户托盘入口；关闭时写用户级 `Hidden=true` 登录覆盖，尊重/保留自定义覆盖；
+- 后台解锁固定 `allow_unlock=False`（只读、不激活 KWallet、不迁移、不弹窗），内部等待 300 s，解锁单元 `TimeoutStartSec=330`；GUI 保留 `allow_unlock=True` 的可解锁/迁移路径；
+- 冻结包的 `systemctl` 调用（登录恢复子进程与 GUI QProcess）清理 `LD_LIBRARY_PATH`；
+- deb 版本/changelog/`BUILD_VERSION` 为 `0.1.0~dev20261222.1`，RPM `Version` 为 `0.1.0~dev20261222.1`；`build-rpm.sh` 与 spec `%check` 精确比较；
+- 新增登录恢复/自启测试，GUI 测试入口纳入 `autostart_test`、`login_recovery_test`。
+
+待验证清单（构建完成后逐项填入结果，不要预填）：
+
+| 项目 | 检查 | 预期 |
+|---|---|---|
+| 版本/身份 | `rpm -q --qf '%{VERSION}-%{RELEASE}\n' drive-native`、包内 `BUILD_VERSION` | RPM `0.1.0~dev20261222.1-1`；包内 `BUILD_VERSION=0.1.0~dev20261222.1` |
+| 登录入口 | `rpm -ql drive-native \| grep '/etc/xdg/autostart/drive-native-login.desktop'`；`rpm -qp --configfiles` | 文件存在、`%config(noreplace)`；`Exec=/usr/bin/drive-native --login-recovery` |
+| 用户单元 | 安装后 `systemctl --user is-enabled`、`systemctl --user cat` | 包安装不启用/不启动；`TimeoutStartSec=330`；fsd 单元有解锁 `ExecStartPost` |
+| 登录恢复 | 启用单元、无托盘文件时登录/手工执行 `--login-recovery` | 已 enabled 单元被恢复（fsd 已 active 时重启解锁单元）；无窗口/托盘/钱包访问；禁用覆盖生效 |
+| 开关/禁用 | GUI 开关、托盘文件、用户级 `drive-native-login.desktop` | 开关写/删托盘并 enable/disable 单元；关闭写 `Hidden=true`；自定义覆盖保留 |
+| 后台只读解锁 | KWallet 已打开/未打开、旧 gnome-keyring 凭据 | 已打开时可读并解锁；未打开时不激活/不弹窗/不迁移，最长 300 s 后诊断退出 0；GUI 手动解锁后迁移 |
+| systemctl 隔离 | 冻包 GUI 自启开关/停止、登录恢复；有/无 `LD_LIBRARY_PATH` | 宿主 systemctl 不加载 bundle 库；失败有可读诊断 |
+| GUI 回归 | `scripts/test-gui.sh`（锁定 venv） | 全部模块通过；新增 `autostart_test`、`login_recovery_test`；计数以实际输出为准 |
+| deb 包含 | 构建后的 `drive-native` .deb 文件清单与 conffile 标记 | 主包含 `/etc/xdg/autostart/drive-native-login.desktop`；`dpkg-deb -I` 可见 conffile |
+| 真机验收 | Fedora 45 KDE（或目标机）覆盖安装/登录/禁用/解锁 | 结果待填；`.2` 的历史验收不能替代 |
+
 ## 9. 维护流程
 
-1. 修改版本：`packaging/rpm/drive-native.spec` 的 `Version`、`debian/changelog` 顶部条目（`stage-docs.py` 用 changelog 版本生成 `BUILD_VERSION`）；
+1. 修改版本：`debian/changelog` 顶部条目用上游形式（如 `0.1.0~dev20261222.1`，`stage-docs.py` 用它生成 `BUILD_VERSION`）；`packaging/rpm/drive-native.spec` 的 `Version` 用同值的 RPM 写法（如 `0.1.0~dev20261222.1`）；两者由 `build-rpm.sh`/spec `%check` 精确校验；
 2. 同步更新 spec `%changelog`；
 3. 按 §3.2 在构建机执行 `scripts/build-rpm.sh`（含 Dolphin 插件的构建/注入）；
 4. 用 `sha256sum`、`rpm -qp --requires/--provides/--suggests` 复核 4 个包后随发布资产上传；`SHA256SUMS` 覆盖主包与每个子包；

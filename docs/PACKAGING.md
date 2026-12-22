@@ -60,7 +60,7 @@ DRIVE_NATIVE_SOURCE_COMMIT="$(git rev-parse HEAD)" \
 
 更细的 RPM 打包说明、依赖映射与验证记录见 [RPM_INTEGRATION.md](RPM_INTEGRATION.md)；Ubuntu 桌面集成记录见 [UBUNTU_INTEGRATION.md](UBUNTU_INTEGRATION.md)。
 
-## 当前版本 0.1.0~dev20261203.3 的构建记录
+## 历史版本 0.1.0~dev20261203.3 的构建记录
 
 构建机：`workstation202611`（Ubuntu 24.04，32 核；Rust 1.99，rpm/rpmbuild 4.18.2，dpkg-buildpackage 1.22）。
 源码：提交 `e60bbf9f28dde4e5bab69734b0e4f0ac9dc37ebe`（3225 个文件；构建前按文件哈希与提交内容逐一核对），

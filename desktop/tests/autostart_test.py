@@ -171,6 +171,30 @@ class AutostartTest(unittest.TestCase):
         self.assertFalse(remove_desktop_entry())
         self.assertFalse(tray_installed())
 
+    def test_missing_tray_is_distinct_from_explicit_disable(self):
+        self.assertTrue(autostart.should_enable_new_mount())
+        self.assertFalse(remove_desktop_entry())
+        path = autostart.autostart_dir() / autostart.LOGIN_FILENAME
+        self.assertIn("Hidden=true", path.read_text().splitlines())
+        self.assertTrue(autostart.login_disabled())
+        self.assertFalse(autostart.should_enable_new_mount())
+        write_desktop_entry()
+        self.assertFalse(path.exists())
+        self.assertTrue(autostart.should_enable_new_mount())
+
+    def test_preserves_user_overrides_and_honors_hidden_old_tray(self):
+        tray = write_desktop_entry()
+        tray.write_text("[Desktop Entry]\nX-GNOME-Autostart-enabled=false\n")
+        self.assertFalse(autostart.should_enable_new_mount())
+        path = tray.with_name(autostart.LOGIN_FILENAME)
+        override = "[Desktop Entry]\nName=My override\nHidden=true\n"
+        path.write_text(override)
+        remove_desktop_entry()
+        write_desktop_entry()
+        self.assertEqual(path.read_text(), override)
+        self.assertTrue(autostart.login_disabled())
+        self.assertFalse(autostart.should_enable_new_mount())
+
     def test_tray_installed_rejects_foreign_or_disabled_entries(self):
         write_desktop_entry()
         path = autostart.autostart_path()
@@ -345,6 +369,30 @@ class AutostartTest(unittest.TestCase):
 
 
 class CommandResultTests(unittest.TestCase):
+    def test_only_accepts_successful_explicit_enablement(self):
+        for status, text in ((0, "static"), (0, "alias"), (0, "masked-runtime"),
+                             (0, ""), (1, "enabled"), (0, "disabled")):
+            with self.subTest(status=status, text=text):
+                result = CommandResult(("systemctl",), status, text)
+                self.assertNotEqual(autostart.probe_from_result("x.service", result).state, "enabled")
+        result = CommandResult(("systemctl",), 0, "enabled-runtime\n")
+        self.assertEqual(autostart.probe_from_result("x.service", result).state, "enabled")
+
+    def test_missing_bus_socket_is_not_a_missing_unit(self):
+        result = CommandResult(("systemctl",), 1, "", "Failed to connect to bus: No such file or directory")
+        self.assertEqual(autostart.probe_from_result("x.service", result).state, "unknown")
+
+    def test_only_frozen_children_restore_host_library_path(self):
+        env = {"LD_LIBRARY_PATH": "/app/_internal", "XDG_RUNTIME_DIR": "/run/mock"}
+        with patch.dict(os.environ, env, clear=True):
+            self.assertEqual(autostart.systemctl_environment(), env)
+            with patch.object(sys, "frozen", True, create=True), patch.object(autostart.subprocess, "run") as run:
+                autostart.run_command(["fake-systemctl"])
+                self.assertEqual(run.call_args.kwargs["env"], {"XDG_RUNTIME_DIR": "/run/mock"})
+                os.environ["LD_LIBRARY_PATH_ORIG"] = "/host"
+                self.assertEqual(autostart.systemctl_environment()["LD_LIBRARY_PATH"], "/host")
+                self.assertEqual(os.environ["LD_LIBRARY_PATH"], "/app/_internal")
+
     def test_probe_from_result_uses_returncode_then_state_text(self):
         self.assertEqual(
             autostart.probe_from_result("u", CommandResult(("systemctl",), 0, "enabled\n")).state,

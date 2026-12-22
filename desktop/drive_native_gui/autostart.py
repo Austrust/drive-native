@@ -4,14 +4,15 @@
 ``manager.LoginAutostart`` 用 QProcess 异步调用这里的命令构造函数，不在界面
 线程里同步等待 ``systemctl``。
 
-事实源只有两处：
+当前挂载和托盘的状态来源：
 
 * 已配置挂载对应的用户单元 ``drive-native.service`` /
   ``drive-native@<slot>.service`` 的 ``systemctl --user is-enabled`` 状态；
 * ``$XDG_CONFIG_HOME/autostart/drive-native-tray.desktop`` 是否存在且有效
   （默认 ``~/.config/autostart``）。
 
-``gui-settings.json`` 不保存自启开关，避免与 systemd/XDG 状态出现两份真相。
+关闭自启时用 XDG 的 Hidden=true 覆盖系统登录恢复入口，让尚未创建的挂载
+也能继承用户选择。``gui-settings.json`` 不保存自启开关。
 """
 
 import os
@@ -25,6 +26,11 @@ from pathlib import Path
 
 APPLICATION_NAME = "Drive Native"
 AUTOSTART_FILENAME = "drive-native-tray.desktop"
+LOGIN_FILENAME = "drive-native-login.desktop"
+_DISABLED_LOGIN = (
+    "[Desktop Entry]\nType=Application\nName=Drive Native\n"
+    "Hidden=true\nX-Drive-Native-Managed=true\n"
+)
 # 打包安装后的固定入口；发行版打包会安装 /usr/bin/drive-native 并透传参数给 GUI。
 SYSTEM_LAUNCHER = Path("/usr/bin/drive-native")
 SYSTEMCTL = "/usr/bin/systemctl"
@@ -34,8 +40,7 @@ SYSTEMCTL_ENV = "DRIVE_NATIVE_SYSTEMCTL"
 EXECUTABLE_ENV = "DRIVE_NATIVE_GUI_EXECUTABLE"
 AUTOSTART_DIR_ENV = "XDG_CONFIG_HOME"
 
-# `systemctl is-enabled` 的返回码才是权威判据（0=已启用），输出文本仅用于区分
-# 未启用/被屏蔽/不存在等细节，避免依赖 systemd 的本地化输出。
+# is-enabled 也会对 static 等状态返回 0，只有以下两种状态授权登录启动。
 ENABLED_UNIT_STATES = frozenset({"enabled", "enabled-runtime"})
 NOT_ENABLED_UNIT_STATES = frozenset(
     {"disabled", "masked", "masked-runtime", "not-found", "linked", "linked-runtime"}
@@ -212,10 +217,7 @@ def _checked_autostart_dir(path):
     return directory
 
 
-def write_desktop_entry(executable=None, path=None):
-    """原子写入（临时文件 + rename，0644）并返回目标路径。"""
-    target = Path(path) if path is not None else autostart_path()
-    content = desktop_entry(executable)
+def _write_entry(target, content):
     directory = _checked_autostart_dir(target)
     descriptor, temporary = tempfile.mkstemp(prefix=".drive-native-tray-", dir=directory)
     try:
@@ -238,9 +240,22 @@ def write_desktop_entry(executable=None, path=None):
     return target
 
 
-def remove_desktop_entry(path=None):
-    """删除托盘自启文件；已不存在时返回 False（幂等）。"""
+def write_desktop_entry(executable=None, path=None):
+    """原子写入托盘入口，同时撤销本应用创建的禁用覆盖。"""
     target = Path(path) if path is not None else autostart_path()
+    _write_entry(target, desktop_entry(executable))
+    override = target.with_name(LOGIN_FILENAME)
+    if _read_text(override) == _DISABLED_LOGIN:
+        override.unlink(missing_ok=True)
+    return target
+
+
+def remove_desktop_entry(path=None):
+    """禁用系统级恢复入口并删除托盘文件，保留用户自定义的 XDG 覆盖。"""
+    target = Path(path) if path is not None else autostart_path()
+    override = target.with_name(LOGIN_FILENAME)
+    if not os.path.lexists(override):
+        _write_entry(override, _DISABLED_LOGIN)
     try:
         target.unlink()
         return True
@@ -267,12 +282,7 @@ def _read_text(path):
         return None
 
 
-def tray_installed(path=None):
-    """托盘自启文件是否存在且确实是 Drive Native 的 --tray 入口。"""
-    target = Path(path) if path is not None else autostart_path()
-    content = _read_text(target)
-    if content is None:
-        return False
+def _desktop_values(content):
     values = {}
     in_entry = False
     for line in content.splitlines():
@@ -286,11 +296,46 @@ def tray_installed(path=None):
             continue
         key, _, value = stripped.partition("=")
         values[key.strip()] = value.strip()
+    return values
+
+
+def _disabled(values):
+    return (
+        values.get("Hidden", "").lower() == "true"
+        or values.get("X-GNOME-Autostart-enabled", "").lower() == "false"
+    )
+
+
+def login_disabled():
+    """Respect the per-user XDG override even for a login job already queued."""
+    path = autostart_dir() / LOGIN_FILENAME
+    if not os.path.lexists(path):
+        return False
+    content = _read_text(path)
+    return content is None or _disabled(_desktop_values(content))
+
+
+def should_enable_new_mount():
+    """A missing tray file is normal on upgrades. An explicit opt-out persists."""
+    if login_disabled():
+        return False
+    path = autostart_path()
+    if not os.path.lexists(path):
+        return True
+    content = _read_text(path)
+    return content is not None and not _disabled(_desktop_values(content))
+
+
+def tray_installed(path=None):
+    """托盘自启文件是否存在且确实是 Drive Native 的 --tray 入口。"""
+    target = Path(path) if path is not None else autostart_path()
+    content = _read_text(target)
+    if content is None:
+        return False
+    values = _desktop_values(content)
     if values.get("Type") != "Application":
         return False
-    if values.get("Hidden", "").lower() == "true":
-        return False
-    if values.get("X-GNOME-Autostart-enabled", "").lower() == "false":
+    if _disabled(values):
         return False
     exec_value = values.get("Exec", "")
     if not exec_value:
@@ -310,11 +355,23 @@ def disable_argv(unit):
     return [systemctl_path(), "--user", "disable", unit]
 
 
+def systemctl_environment():
+    """宿主 systemctl 必须加载系统动态库，避免混用 PyInstaller 内的 OpenSSL。"""
+    env = os.environ.copy()
+    if getattr(sys, "frozen", False):
+        if "LD_LIBRARY_PATH_ORIG" in env:
+            env["LD_LIBRARY_PATH"] = env["LD_LIBRARY_PATH_ORIG"]
+        else:
+            env.pop("LD_LIBRARY_PATH", None)
+    return env
+
+
 def run_command(argv, timeout=15.0):
     """默认 runner：同步执行一条命令；异常留给调用方转成可读错误。"""
     try:
         completed = subprocess.run(
             list(argv),
+            env=systemctl_environment(),
             capture_output=True,
             text=True,
             timeout=timeout,
@@ -328,34 +385,29 @@ def run_command(argv, timeout=15.0):
 
 
 def probe_from_result(unit, result):
-    """把一次 is-enabled 结果翻译为 UnitProbe（rc 优先，文本仅细化）。"""
+    """只把明确的 enabled 输出和成功返回码判为启用。"""
     if result is None:
         return UnitProbe(unit, "unknown", "无法执行 systemctl")
-    if result.ok:
+    if result.ok and result.stdout.strip() in ENABLED_UNIT_STATES:
         return UnitProbe(unit, "enabled")
     combined = (result.stdout + "\n" + result.stderr).strip()
     lowered = combined.lower()
     tokens = set(re.split(r"[\s,;:]+", lowered.replace(".", " ")))
-    if tokens & ENABLED_UNIT_STATES:
-        return UnitProbe(unit, "enabled")
     for state in ("not-found", "masked", "masked-runtime", "disabled", "linked", "linked-runtime"):
         if state in tokens:
             return UnitProbe(unit, state)
-    if tokens & UNKNOWN_UNIT_STATES:
-        return UnitProbe(
-            unit,
-            "unknown",
-            command_error_text(result.argv, result.stdout, result.stderr, result.returncode),
-        )
-    # 老版本 systemd 对不存在的单元只在 stderr 给出 "No such file or directory"。
-    if any(
+    # 早到的 systemctl 也会因用户总线套接字缺失而输出 No such file。
+    # 只在明确提到服务单元时归为 not-found，连接失败仍可稍后重试。
+    if (unit.lower() in lowered or "unit file" in lowered) and any(
         marker in lowered
         for marker in ("no such file", "could not be found", "does not exist", "not loaded")
     ):
         return UnitProbe(unit, "not-found")
     if result.returncode == 127:
         return UnitProbe(unit, "unknown", "未找到 systemctl")
-    return UnitProbe(unit, "disabled")
+    return UnitProbe(
+        unit, "unknown", command_error_text(result.argv, result.stdout, result.stderr, result.returncode)
+    )
 
 
 def command_error_text(argv, stdout="", stderr="", returncode=None):

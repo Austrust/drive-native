@@ -453,7 +453,8 @@ impl Store {
     /// Protection shared by explicit release and automatic eviction. Open draft
     /// handles, unresolved namespace work and uncertain commits all retain data.
     pub(crate) fn cache_is_protected(&self, id: &str) -> Result<bool> {
-        if self.dirty_draft(id)?
+        if self.sync_mode()? == crate::task_control::SyncMode::Full
+            || self.dirty_draft(id)?
             || self.draft_conflicts(id)?
             || self.is_pinned(id)?
             || crate::namespace::blocks_upload(&self.db, id)?
@@ -485,6 +486,9 @@ impl Store {
         active: &HashSet<String>,
         blob_sizes: Option<&HashMap<String, u64>>,
     ) -> Result<Vec<(String, u64)>> {
+        if self.sync_mode()? == crate::task_control::SyncMode::Full {
+            return Ok(Vec::new());
+        }
         // Visibility for a budget decision, not a durable notification: fold the
         // deferred open recency in before ordering candidates by `cache_access`.
         self.flush_cache_recency()?;

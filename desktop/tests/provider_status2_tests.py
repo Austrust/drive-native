@@ -159,6 +159,20 @@ class ProviderSignalTests(unittest.TestCase):
         self.assertEqual(self.task.overview_queries, 2)
         self.assertEqual(self.task.pending, {"/mnt/d/a"})
 
+    def test_coalesced_full_sync_blocks_release_from_an_old_menu(self):
+        self.emit(1)
+        self.emit(2)
+        self.task._call = lambda method, args, done: done(
+            {"mount": "/mnt/d", "connection": "online", "sync_mode": "full"}, False)
+        self.clock.return_value += 1.01
+        self.timer.call_args.args[1]()
+        self.assertTrue(self.task.full_sync)
+        self.assertFalse(self.task.pending)
+        self.assertEqual(self.task.generation, 0)
+        self.task._release = Mock()
+        self.task._activate(None, ["/mnt/d/a"], "ReleaseSpace", None)
+        self.task._release.assert_not_called()
+
     def test_reset_stays_full_across_later_overview_signals(self):
         self.emit(1)
         self.emit(2, reset=True)

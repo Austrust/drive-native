@@ -1,3 +1,13 @@
+drive-native (0.1.0~dev20261222.1) unstable; urgency=medium
+
+  * Recover enabled mounts on desktop login through the packaged XDG login
+    entry, keep background keyring access read-only, honor the login-autostart
+    opt-out and isolate host systemctl from bundled libraries.
+  * Extend the bounded background unlock wait to 300 s (unit timeout 330 s).
+  * Refresh mount navigation and synchronization controls.
+
+ -- Drive Native contributors <noreply@example.invalid>  Tue, 22 Dec 2026 12:30:00 +0800
+
 drive-native (0.1.0~dev20261203.3) unstable; urgency=medium
 
   * Packaging-format neutrality: the program source and the shared installation

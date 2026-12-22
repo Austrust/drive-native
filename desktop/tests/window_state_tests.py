@@ -1,10 +1,11 @@
 """Window state cards and file columns stay on independent axes."""
+import json
 import os
 import tempfile
 import unittest
 from unittest.mock import patch
 from PySide6.QtCore import QObject, Signal, Qt, QCoreApplication, QEvent
-from PySide6.QtWidgets import QApplication, QMainWindow
+from PySide6.QtWidgets import QApplication, QMainWindow, QMessageBox
 from drive_native_gui.window import MainWindow
 
 app = QApplication.instance() or QApplication([])
@@ -77,6 +78,74 @@ class WindowStateTests(unittest.TestCase):
             p.stop()
         self.env.stop()
         self.tmp.cleanup()
+
+    def show_mode(self, **changes):
+        data = dict(task_id=TASK, writable=True, sync_mode='on_demand', full_sync_available=True)
+        data.update(changes)
+        self.window.received_overview(overview(**data), None)
+
+    def test_mode_requires_same_writable_task_and_capable_service(self):
+        for changes in (dict(sync_mode=None), dict(task_id='wrong'), dict(writable=False),
+                        dict(preview_only=True), dict(full_sync_available=False)):
+            self.show_mode(**changes)
+            self.assertFalse(self.window.mode_button.isEnabled(), changes)
+        self.bus.owner = ''
+        self.show_mode()
+        self.assertFalse(self.window.mode_button.isEnabled())
+        self.assertNotIn('SetSyncMode', self.bus.calls)
+
+    def test_full_mode_waits_for_reply_and_retains_uploads(self):
+        self.show_mode()
+        with patch.object(QMessageBox, 'question', return_value=QMessageBox.Yes) as confirm:
+            self.window.mode_button.click()
+            self.assertIn('磁盘空间', confirm.call_args.args[2])
+            self.assertIn('删除', confirm.call_args.args[2])
+            self.window.mode_button.click()
+        self.assertEqual(self.bus.calls.count('SetSyncMode'), 1)
+        self.assertEqual(json.loads(self.bus.calls_with_args[-1][1][0]),
+                         {'schema': 1, 'task_id': TASK, 'sync_mode': 'full'})
+        with patch.object(self.window, 'refresh') as refresh:
+            self.bus.waiting[-1][1]({'schema': 1, 'saved': True, 'sync_mode': 'full'}, None)
+            refresh.assert_called_once()
+        self.show_mode(sync_mode='full', cache_availability={'offline': 3, 'total': 4})
+        self.assertEqual(self.window.mode_title.text(), '双向全量同步')
+        self.assertEqual(self.window.coverage.value(), 750)
+        self.assertIn('上传', self.window.mode_description.text())
+        with patch.object(self.window, 'show_error') as report:
+            for method in ('SetPinned', 'ReleaseSpace'):
+                self.window.apply_action([{'path': 'sample'}], method, None)
+                self.assertNotIn(method, self.bus.calls)
+            self.assertEqual(report.call_count, 2)
+
+    def test_exit_full_even_after_permission_loss_and_reject_wrong_response(self):
+        self.show_mode(sync_mode='full', writable=False, full_sync_available=False)
+        self.assertTrue(self.window.mode_button.isEnabled())
+        self.assertNotIn('双向', self.window.mode_title.text())
+        with patch.object(QMessageBox, 'question', return_value=QMessageBox.Yes):
+            self.window.mode_button.click()
+        self.assertEqual(json.loads(self.bus.calls_with_args[-1][1][0])['sync_mode'], 'on_demand')
+        with patch.object(self.window, 'show_error') as report:
+            self.bus.waiting[-1][1]({'schema': 1, 'saved': True, 'sync_mode': 'full'}, None)
+            report.assert_called_once()
+        self.assertTrue(self.window.mode_button.isEnabled())
+
+    def test_mode_confirmation_revalidates_owner_and_ignores_late_reply(self):
+        self.show_mode(connection='paused')
+        def changed(*args):
+            self.bus.owner = ':2.other'
+            return QMessageBox.Yes
+        with patch.object(QMessageBox, 'question', side_effect=changed):
+            self.window.mode_button.click()
+        self.assertNotIn('SetSyncMode', self.bus.calls)
+        self.show_mode(connection='paused')
+        with patch.object(QMessageBox, 'question', return_value=QMessageBox.Yes):
+            self.window.mode_button.click()
+        self.assertEqual(self.bus.calls[-1], 'SetSyncMode')
+        self.bus.owner = ':3.other'
+        with patch.object(self.window, 'show_error') as report:
+            self.bus.waiting[-1][1](None, 'previous service stopped')
+            report.assert_not_called()
+        self.assertIsNone(self.window.mode_pending)
 
     def test_three_cards_are_independent_axes(self):
         self.window.received_overview(overview(
@@ -285,6 +354,45 @@ class WindowStateTests(unittest.TestCase):
         self.window.status_revision = 7
         return lab
 
+    def load_listing(self):
+        """Load one confirmed page through overview -> GetDirectory."""
+        lab = '/tmp/synthetic/Lab'
+        rows = [
+            {'id': 'node-a', 'path': lab + '/a.txt', 'status': 'online_only',
+             'directory': False, 'offline_available': False},
+            {'id': 'node-b', 'path': lab + '/b.txt', 'status': 'online_only',
+             'directory': False, 'offline_available': False},
+        ]
+        self.window.folder = lab
+        self.window.files_button.setChecked(True)
+        app.processEvents()
+        self.window.loading = False
+        self.window._directory_loading = False
+        self.window.refresh_again = False
+        self.window._pending_reload = False
+        self.window.refresh_timer.stop()
+        self.bus.waiting.clear()
+        self.bus.calls.clear()
+        self.window.refresh()
+        overview_cb = next(cb for method, cb in self.bus.waiting
+                           if method == 'GetOverview')
+        self.bus.waiting.clear()
+        overview_cb(overview(task_id=TASK), None)
+        directory_cb = next(cb for method, cb in self.bus.waiting
+                            if method == 'GetDirectory')
+        self.bus.waiting.clear()
+        directory_cb({
+            'path': lab, 'offset': 0, 'total': len(rows), 'entries': rows,
+            'preview_only': False, 'preview_generation': None,
+            'directory_state': 'received', 'listing_cookie': 'ns1:cookie',
+        }, None)
+        self.window.status2_seen = True
+        self.window.status_epoch = 'epoch-1'
+        self.window.status_revision = 7
+        self.bus.calls.clear()
+        self.bus.waiting.clear()
+        return lab, rows
+
     def test_status_only_event_patches_rows_without_overview_or_directory(self):
         from drive_native_gui.bus import StatusEvent
         from PySide6.QtTest import QTest
@@ -382,6 +490,68 @@ class WindowStateTests(unittest.TestCase):
         self.bus.changed.emit()
         QTest.qWait(30)
         self.assertNotIn('GetOverview', self.bus.calls)
+
+    def test_progress_only_overview_updates_cards_without_directory(self):
+        from drive_native_gui.bus import StatusEvent
+        from PySide6.QtTest import QTest
+        lab, _rows = self.load_listing()
+        self.bus.calls.clear()
+        self.bus.waiting.clear()
+        self.window.last_overview_at = 0.0
+        self.bus.changed2.emit(StatusEvent(7, 7, 'epoch-1', False, True, []))
+        QTest.qWait(30)
+        self.assertEqual(self.bus.calls.count('GetOverview'), 1)
+        self.assertNotIn('GetDirectory', self.bus.calls)
+        overview_cb = next(cb for method, cb in self.bus.waiting
+                           if method == 'GetOverview')
+        overview_cb(overview(task_id=TASK, pending_operations=2), None)
+        self.assertNotIn('GetDirectory', self.bus.calls)
+        self.assertEqual([row['path'] for row in self.window.rows],
+                         [lab + '/a.txt', lab + '/b.txt'])
+        self.assertEqual(self.window.sync_value.text(), '2 项等待同步')
+        self.assertFalse(self.window.loading)
+        self.assertFalse(self.window._directory_loading)
+
+    def test_explicit_refresh_while_progress_overview_in_flight_rereads(self):
+        from drive_native_gui.bus import StatusEvent
+        from PySide6.QtTest import QTest
+        lab, _rows = self.load_listing()
+        self.bus.calls.clear()
+        self.bus.waiting.clear()
+        self.window.last_overview_at = 0.0
+        self.bus.changed2.emit(StatusEvent(7, 7, 'epoch-1', False, True, []))
+        QTest.qWait(30)
+        self.assertEqual(self.bus.calls.count('GetOverview'), 1)
+        overview_cb = next(cb for method, cb in self.bus.waiting
+                           if method == 'GetOverview')
+        self.window.refresh()
+        self.assertTrue(self.window._pending_reload)
+        self.assertNotIn('GetDirectory', self.bus.calls)
+        overview_cb(overview(task_id=TASK), None)
+        self.assertIn('GetDirectory', self.bus.calls)
+        directory_call = [args for method, args in self.bus.calls_with_args
+                          if method == 'GetDirectory'][-1]
+        self.assertEqual(directory_call, [lab, 0])
+        self.window.refresh_timer.stop()
+
+    def test_reset_still_reloads_confirmed_listing(self):
+        from drive_native_gui.bus import StatusEvent
+        from PySide6.QtTest import QTest
+        lab, _rows = self.load_listing()
+        self.bus.calls.clear()
+        self.bus.waiting.clear()
+        self.window.last_overview_at = 0.0
+        self.bus.changed2.emit(StatusEvent(7, 7, 'epoch-1', True, True, []))
+        QTest.qWait(30)
+        self.assertEqual(self.bus.calls.count('GetOverview'), 1)
+        overview_cb = next(cb for method, cb in self.bus.waiting
+                           if method == 'GetOverview')
+        overview_cb(overview(task_id=TASK), None)
+        self.assertIn('GetDirectory', self.bus.calls)
+        directory_call = [args for method, args in self.bus.calls_with_args
+                          if method == 'GetDirectory'][-1]
+        self.assertEqual(directory_call, [lab, 0])
+        self.window.refresh_timer.stop()
 
 
 class MaximizedOwnerTests(unittest.TestCase):

@@ -1248,7 +1248,15 @@ impl Service {
             Ok(result) => {
                 state.last_revision = Some(result.revision);
                 state.last_limit = Some(limit);
-                state.pressure = result.usage.over_target_bytes > 0;
+                // A full-sync cache can intentionally exceed its normal limit.
+                // Finish the current GC round, then wait for a new revision or
+                // policy edit instead of rescanning protected bodies every tick.
+                state.pressure = result.usage.over_target_bytes > 0
+                    && (self.bridge.cache_maintenance_pending()
+                        || !matches!(
+                            self.bridge.store.lock().unwrap().sync_mode(),
+                            Ok(drive_core::task_control::SyncMode::Full)
+                        ));
                 state.last_trim = Some(now);
                 CacheTick::Ran(None)
             }

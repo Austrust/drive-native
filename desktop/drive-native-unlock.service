@@ -7,6 +7,6 @@ ConditionPathExists=%E/drive-native/profile.json
 [Service]
 Type=oneshot
 ExecStart=/usr/lib/drive-native/gui/drive-native-gui --unlock-service
-TimeoutStartSec=130
+TimeoutStartSec=330
 UMask=0077
 LimitCORE=0

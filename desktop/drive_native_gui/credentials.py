@@ -129,7 +129,8 @@ def read_credential(task_id, *, allow_unlock=True, environ=None, connection_fact
         if index == 0:
             preferred_usable = True
         if value is not None:
-            if index > 0 and preferred_usable:
+            # Login recovery is read-only. Leave migration to the GUI.
+            if allow_unlock and index > 0 and preferred_usable:
                 _migrate(task_id, value, order[0], connection_factory)
             return value, None
     if failures and not preferred_usable:

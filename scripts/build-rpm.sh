@@ -443,6 +443,7 @@ rpm_assert_modern() {
         '^/usr/lib/systemd/user/drive-native-unlock\.service$' \
         '^/usr/lib/systemd/user/drive-native@\.service$' \
         '^/usr/lib/systemd/user/drive-native-unlock@\.service$' \
+        '^/etc/xdg/autostart/drive-native-login\.desktop$' \
         '^/usr/share/drive-native/filemanager/drive_native_provider\.py$' \
         '^/usr/share/doc/drive-native/SOURCE_COMMIT$'
     do

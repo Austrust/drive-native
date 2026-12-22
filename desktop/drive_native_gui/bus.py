@@ -163,7 +163,7 @@ class ClientBus(QObject):
             in ("Unlock", "KeepBoth", "KeepDirectoryBoth", "KeepDirectoryLocal",
                 "KeepDirectoryRemote", "AbandonUpload", "RecheckIssues", "SetCacheSettings",
                 "SetTransferSettings", "SetTrustSettings", "Pause", "Resume", "StopMount",
-                "ClearSyncHistory", "SetWritePolicy", "GetSyncHistoryRetention",
+                "ClearSyncHistory", "SetWritePolicy", "SetSyncMode", "GetSyncHistoryRetention",
                 "SetSyncHistoryRetention")
             else self.service
         )

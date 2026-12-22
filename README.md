@@ -2,11 +2,13 @@
 
 面向 **Linux Mint 22.x Cinnamon / Nemo** 的群晖 Drive 按需同步客户端。使用 Rust、FUSE、SQLite、Qt/PySide6 和 Nemo/GIO 扩展实现，直接以原生协议连接 Drive Server，不依赖 WebDAV，也不依赖官方客户端进程。
 
-当前状态：**开发版（Pre-release），持续开发中**。最新开发包为 [`0.1.0~dev20261118.1`](https://github.com/Austrust/drive-native/releases/tag/dev20261118.1)，数据库 schema **29**、IPC **21**（本版无迁移）；发布源码提交即 `dev20261118.1` tag（候选包 `SOURCE_COMMIT` 记录实际 SHA）。本版只改打包：首次提供实验性 `.rpm`（Fedora 40+ / RHEL 10+，x86_64），与 `.deb` 由同一 source commit、同一套 `build-linux.sh` + `stage-linux.sh` 脚本产出（独立构建实例，payload 文件集合一致，但二进制不保证逐字节相同），运行时行为与 `.20261113.2` 相同，详见[本版说明](docs/RELEASE_20261118_1.md)。本版是开发包，不是 rc1；真实 NAS 复核、真实 dpkg/rpm 安装／升级与 Mint／Cinnamon 桌面验收仍未完成。注意排除规则默认行为已变为「本地保留、不同步」，需要旧行为时在 profile 中设置 `"exclude_mode": "hidden"`。
+当前为开发版。最近发布的安装包是 [`0.1.0~dev20261203.3`](https://github.com/Austrust/drive-native/releases/tag/dev20261203.3)。下文描述开发分支功能。排除规则默认采用「本地保留、不同步」，需要隐藏时可在 profile 中设置 `"exclude_mode": "hidden"`。
 
 ## 核心能力
 
 - **按需同步**：目录按需列出、文件按需下载；已缓存文件在后台保鲜；支持固定与释放缓存，大目录释放走可取消的后台任务并显示进度。
+- **挂载内双向全量同步**可在可写挂载的详情页开启。后台分批下载同步范围内的文件，本地修改和删除会同步至 NAS。该模式需要挂载保持运行，内容占用可能超过缓存预算。已有任务默认保持按需同步。
+- **登录自动挂载**可在全局设置中管理。图形登录后自动恢复已启用的挂载，后台仅使用已保存且能解锁的凭据。详见[登录恢复](docs/AUTOSTART.md)和 [Fedora KDE 钱包设置](docs/FEDORA_KDE_KEYRING.md)。
 - **多挂载**：可挂载个人空间或团队空间下的任意子目录，自定义挂载名称，多个挂载并行工作。
 - **本地写入**：写入走离线队列，支持草稿持久化、冲突保留与重启/断线恢复。
 - **桌面集成**：Qt 配置界面、systemd 用户服务、GIO 元数据探针、托盘不可用时回退 freedesktop 系统通知；文件管理器状态图标按需安装——Nemo（`drive-native-nemo`）、Nautilus（`drive-native-nautilus`）、Dolphin/KF6 叠加图标（`drive-native-dolphin`）是可选子包，主包不会自动安装文件管理器。

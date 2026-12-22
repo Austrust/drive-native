@@ -29,6 +29,9 @@ override_dh_auto_install:
 	bash scripts/stage-linux.sh "$(CURDIR)/build" "$(STAGE)"
 	mkdir -p "$(MAIN)"
 	cp -a "$(STAGE)/." "$(MAIN)/"
+	# The packaged login recovery entry must reach the main package (debhelper
+	# marks files under /etc as conffiles automatically).
+	test -f "$(MAIN)/etc/xdg/autostart/drive-native-login.desktop"
 	install -d "$(CURDIR)/debian/drive-native-nemo/usr/share/nemo-python/extensions"
 	mv "$(MAIN)/usr/share/nemo-python/extensions/drive_native_nemo.py" \
 		"$(CURDIR)/debian/drive-native-nemo/usr/share/nemo-python/extensions/"
