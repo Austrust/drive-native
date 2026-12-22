@@ -147,6 +147,7 @@ class Tests(unittest.TestCase):
         calls = []
         notifications = []
         replies = {
+            'GetOverview': {'mount': self.task.root, 'connection': 'online'},
             'BeginReleaseSpace': {'schema': 1, 'job_id': 'release-2', 'total': 2},
             'GetReleaseJob': {'schema': 1, 'job_id': 'release-2', 'available': True,
                               'total': 2, 'done': 2, 'released_count': 1,
@@ -163,9 +164,9 @@ class Tests(unittest.TestCase):
         self.task._call = call
         self.task._notify = notifications.append
         self.task._release([self.task.root + '/folder'])
-        # One begin plus one finished poll: never a blocking synchronous release.
+        # A terminal result refreshes the overview and stops polling.
         self.assertEqual([method for method, _ in calls],
-                         ['BeginReleaseSpace', 'GetReleaseJob'])
+                         ['BeginReleaseSpace', 'GetReleaseJob', 'GetOverview'])
         self.assertEqual(calls[0][1].unpack(),
                          ([self.task.root + '/folder'],))
         self.assertEqual(calls[1][1].unpack(), ('release-2',))
@@ -180,18 +181,22 @@ class Tests(unittest.TestCase):
 
         def call(method, args, callback):
             calls.append(method)
-            callback(None, True)
+            if method == 'GetOverview':
+                callback({'mount': self.task.root, 'connection': 'online'}, False)
+            else:
+                callback(None, True)
 
         self.task._call = call
         self.task._notify = notifications.append
         self.task._release([self.task.root + '/folder'])
-        self.assertEqual(calls, ['BeginReleaseSpace'])
+        self.assertEqual(calls, ['BeginReleaseSpace', 'GetOverview'])
         self.assertIn('操作未完成', notifications[0])
 
     def test_release_stops_polling_when_job_disappears_after_restart(self):
         notifications = []
         calls = []
         replies = {
+            'GetOverview': {'mount': self.task.root, 'connection': 'online'},
             'BeginReleaseSpace': {'schema': 1, 'job_id': 'release-3', 'total': 2},
             'GetReleaseJob': {'schema': 1, 'job_id': 'release-3',
                               'available': False},
@@ -204,7 +209,7 @@ class Tests(unittest.TestCase):
         self.task._call = call
         self.task._notify = notifications.append
         self.task._release([self.task.root + '/folder'])
-        self.assertEqual(calls, ['BeginReleaseSpace', 'GetReleaseJob'])
+        self.assertEqual(calls, ['BeginReleaseSpace', 'GetReleaseJob', 'GetOverview'])
         self.assertIn('释放未完成', notifications[-1])
 
     def test_emblem_names_use_project_unique_prefix_and_ship_as_icons(self):
