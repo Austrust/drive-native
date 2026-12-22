@@ -22,7 +22,7 @@ from PySide6.QtWidgets import (
     QInputDialog,
     QStyle,
     QMessageBox,
-    QTabWidget,
+    QTabWidget, QGridLayout, QProgressBar,
 )
 from .issues import IssuesDialog
 from .trust import TrustSettingsDialog
@@ -33,11 +33,13 @@ from .bus import ClientBus
 from .config import load_profile, config_path, binary, archive_profile, restore_profile
 from .wizard import SetupWizard
 from .credentials import secret_job
-from .lifecycle import ServiceLauncher, same_task
+from .lifecycle import ServiceLauncher, same_task, prepare_systemctl
+from . import autostart
 from .upgrade import BackendUpgrade
 from .initialization import progress_text
 from .shutdown import shutdown_text, ShutdownWatcher
 from .theme import apply_window_theme
+from .dashboard import ProgressDelegate, icon, label, scroll_page
 from .queue_health import queue_notice
 from .history import HistoryPage, HistorySource
 from .permissions import permission_text, PermissionSettings
@@ -284,86 +286,97 @@ class MainWindow(QMainWindow):
         root = QWidget()
         self.setCentralWidget(root)
         layout = QVBoxLayout(root)
-        layout.setContentsMargins(0, 0, 0, 0)
-        layout.setSpacing(0)
+        layout.setContentsMargins(26, 16, 26, 18)
         self.tabs = QTabWidget()
-        self.tabs.setAccessibleName("当前挂载页面")
+        self.tabs.setAccessibleName('当前挂载页面')
         layout.addWidget(self.tabs)
-        self.overview_page = QWidget()
-        self.tabs.addTab(self.overview_page, "概览")
-        side = QFrame()
-        side.setObjectName("sidebar")
-        self.settings_page = side
-        left = QVBoxLayout(side)
-        left.setContentsMargins(24, 30, 24, 22)
-        left.setSpacing(12)
-        brand = QLabel("Drive Native")
-        brand.setObjectName("brand")
-        left.addWidget(brand)
-        caption = QLabel("当前挂载设置")
-        caption.setObjectName("muted")
-        left.addWidget(caption)
-        left.addSpacing(26)
+        self.overview_page, overview_body = scroll_page()
+        self.tabs.addTab(self.overview_page, '概览')
+        self.settings_page, settings_body = scroll_page()
+        left = QVBoxLayout(settings_body)
+        left.setContentsMargins(0, 20, 0, 20)
+        left.setSpacing(16)
+        left.addWidget(label('当前挂载设置', 'heading'))
         files = QPushButton("查看文件状态")
         self.files_button = files
         files.setCheckable(True)
         files.setObjectName("navigation")
         files.toggled.connect(self.toggle_files)
-        left.addWidget(files)
         self.transfers_dialog = None
         self.transfers_button = QPushButton("传输与带宽")
         self.transfers_button.clicked.connect(self.show_transfers)
-        left.addWidget(self.transfers_button)
         self.issues_button = QPushButton("同步问题")
         self.issues_button.clicked.connect(self.show_issues)
-        left.addWidget(self.issues_button)
         self.issues_dialog = None
         self.cache_dialog = None
         self.exclude_dialog = None
         self.trust_dialog = None
         self.trust_settings_button = QPushButton("连接证书")
         self.trust_settings_button.clicked.connect(self.show_trust_settings)
-        left.addWidget(self.trust_settings_button)
         self.cache_settings_button = QPushButton("缓存设置")
         self.cache_settings_button.clicked.connect(self.show_cache_settings)
-        left.addWidget(self.cache_settings_button)
         self.exclude_settings_button = QPushButton("排除规则")
         self.exclude_settings_button.setAccessibleName("排除规则设置")
         self.exclude_settings_button.clicked.connect(self.show_exclude_settings)
-        left.addWidget(self.exclude_settings_button)
         self.open_folder = QPushButton("在文件管理器中打开")
         self.open_folder.clicked.connect(self.open_in_files)
-        left.addWidget(self.open_folder)
         self.stop_mount = QPushButton("停止此挂载并卸载…")
         self.stop_mount.setAccessibleName("停止此挂载并卸载")
         self.stop_mount.clicked.connect(self.stop_and_unmount)
-        left.addWidget(self.stop_mount)
-        left.addStretch()
         self.account = QLabel("尚未连接 NAS")
         self.account.setWordWrap(True)
-        left.addWidget(self.account)
         self.configure = QPushButton("连接 NAS")
         self.configure.clicked.connect(self.configure_account)
-        left.addWidget(self.configure)
         self.change_folder = QPushButton("更换同步目录…")
         self.change_folder.clicked.connect(self.choose_other_folder)
-        left.addWidget(self.change_folder)
-        content = QVBoxLayout(self.overview_page)
-        content.setContentsMargins(30, 28, 30, 24)
-        content.setSpacing(18)
+        for heading, buttons in [('同步与存储', [self.transfers_button, self.cache_settings_button, self.exclude_settings_button]),
+                                 ('文件与诊断', [files, self.issues_button, self.trust_settings_button]),
+                                 ('账户与位置', [self.configure, self.change_folder, self.stop_mount])]:
+            panel = QFrame()
+            panel.setObjectName('card')
+            grid = QGridLayout(panel)
+            grid.setContentsMargins(20, 18, 20, 20)
+            grid.setSpacing(14)
+            grid.addWidget(label(heading, 'section'), 0, 0, 1, 3)
+            if self.configure in buttons:
+                self.account.setObjectName('muted')
+                self.account.setTextFormat(Qt.PlainText)
+                grid.addWidget(self.account, 1, 0, 1, 3)
+            for column, button in enumerate(buttons):
+                grid.addWidget(button, 2, column)
+                grid.setColumnStretch(column, 1)
+            left.addWidget(panel)
+        left.addStretch()
+        content = QVBoxLayout(overview_body)
+        content.setContentsMargins(0, 20, 0, 4)
+        content.setSpacing(14)
         head = QHBoxLayout()
         titles = QVBoxLayout()
-        title = QLabel("同步文件")
+        title = label(self.new_name or '同步文件', 'heading')
+        title.setWordWrap(True)
         self.files_title = title
         title.setObjectName("heading")
         titles.addWidget(title)
         self.subtitle = QLabel("连接后，在这里查看文件与同步状态。")
-        self.subtitle.setObjectName("muted")
+        self.subtitle.setObjectName('muted')
+        self.subtitle.setWordWrap(True)
+        self.subtitle.setTextFormat(Qt.PlainText)
         titles.addWidget(self.subtitle)
         head.addLayout(titles, 1)
         self.pause = QPushButton("暂停同步")
         self.pause.clicked.connect(self.toggle_pause)
+        self.pause.setIcon(icon('pause'))
         head.addWidget(self.pause)
+        self.open_folder.setText('打开文件夹')
+        self.open_folder.setIcon(icon('folder', 'white'))
+        self.open_folder.setObjectName('primary')
+        self.open_folder.setEnabled(False)
+        head.addWidget(self.open_folder)
+        self.connect_button = QPushButton('连接 NAS')
+        self.connect_button.setObjectName('primary')
+        self.connect_button.clicked.connect(self.configure_account)
+        self.connect_button.hide()
+        head.addWidget(self.connect_button)
         self.update_backend = QPushButton("应用后台更新…")
         self.update_backend.hide()
         self.update_backend.clicked.connect(self.apply_backend_update)
@@ -381,21 +394,53 @@ class MainWindow(QMainWindow):
         self.pending_value = self.sync_value
         self.availability_value = self.card(cards, "本地可用性", "尚未核对")
         content.addLayout(cards)
+        self.mode_panel = QFrame()
+        self.mode_panel.setObjectName('card')
+        mode_layout = QGridLayout(self.mode_panel)
+        mode_layout.setContentsMargins(20, 16, 20, 18)
+        mode_layout.setHorizontalSpacing(24)
+        mode_layout.setVerticalSpacing(9)
+        mode_layout.setColumnStretch(0, 1)
+        self.mode_title = label('同步方式', 'section')
+        self.mode_description = label('', 'muted')
+        self.mode_description.setWordWrap(True)
+        self.mode_button = QPushButton('开启全量同步')
+        self.mode_button.setIcon(icon('transfer'))
+        self.mode_button.clicked.connect(self.change_sync_mode)
+        self.mode_pending = None
+        self.coverage = QProgressBar()
+        self.coverage.setObjectName('coverage')
+        self.coverage.setAccessibleName('本地可用文件占比')
+        self.coverage.setRange(0, 1000)
+        self.coverage.setTextVisible(False)
+        self.coverage.setFixedHeight(6)
+        mode_layout.addWidget(self.mode_title, 0, 0)
+        mode_layout.addWidget(self.mode_description, 1, 0)
+        mode_layout.addWidget(self.mode_button, 0, 1, 2, 1)
+        mode_layout.addWidget(self.coverage, 2, 0, 1, 2)
+        self.mode_panel.hide()
+        content.addWidget(self.mode_panel)
         self.progress_label = QLabel()
         self.progress_label.setWordWrap(True)
         self.progress_label.hide()
         content.addWidget(self.progress_label)
-        self.transfer_title = QLabel("当前传输")
-        self.transfer_title.setObjectName("muted")
-        content.addWidget(self.transfer_title)
-        self.transfer_summary = QLabel("当前没有正在传输的文件")
+        transfers = QHBoxLayout()
+        self.transfer_title = label('当前传输', 'section')
+        transfers.addWidget(self.transfer_title)
+        transfers.addSpacing(8)
+        self.transfer_summary = label('当前没有正在传输的文件', 'muted')
         self.transfer_summary.setWordWrap(True)
-        content.addWidget(self.transfer_summary)
+        transfers.addWidget(self.transfer_summary, 1)
+        content.addLayout(transfers)
         self.transfer_table = QTreeWidget()
-        self.transfer_table.setHeaderLabels(["文件", "方向", "阶段", "正文进度"])
+        self.transfer_table.setHeaderLabels(["文件", "方向", "阶段", "传输进度"])
         self.transfer_table.setRootIsDecorated(False)
         self.transfer_table.setSelectionMode(QTreeWidget.NoSelection)
-        self.transfer_table.setMaximumHeight(8 * 24 + 26)
+        self.transfer_table.setItemDelegateForColumn(3, ProgressDelegate(self.transfer_table))
+        self.transfer_table.header().setSectionResizeMode(0, QHeaderView.Stretch)
+        self.transfer_table.setColumnWidth(1, 90)
+        self.transfer_table.setColumnWidth(2, 110)
+        self.transfer_table.setColumnWidth(3, 235)
         self.transfer_table.hide()
         content.addWidget(self.transfer_table)
         self.transfer_more = QPushButton()
@@ -443,6 +488,8 @@ class MainWindow(QMainWindow):
         self.permission_label = QLabel()
         self.permission_label.setTextFormat(Qt.PlainText)
         self.permission_label.setWordWrap(True)
+        self.permission_label.setObjectName('muted')
+        content.addWidget(label('访问权限', 'section'))
         content.addWidget(self.permission_label)
         permission_actions = QHBoxLayout()
         self.permission_settings = QPushButton("读写设置…")
@@ -451,10 +498,11 @@ class MainWindow(QMainWindow):
         self.permission_recheck = QPushButton("重新核对远端权限")
         self.permission_recheck.clicked.connect(self.show_issues)
         permission_actions.addWidget(self.permission_recheck)
+        permission_actions.addStretch()
         content.addLayout(permission_actions)
         self.overview_hint = QLabel("文件可直接从文件管理器打开。\n选择“文件”页，按需载入当前目录的状态列表。")
         self.overview_hint.setObjectName("muted")
-        self.overview_hint.setAlignment(Qt.AlignCenter)
+        self.overview_hint.setAlignment(Qt.AlignLeft | Qt.AlignBottom)
         self.overview_hint.setWordWrap(True)
         content.addWidget(self.overview_hint, 1)
         self.file_details = QWidget()
@@ -507,7 +555,9 @@ class MainWindow(QMainWindow):
         issue_open.clicked.connect(self.show_issues)
         issue_layout.addWidget(issue_open); issue_layout.addStretch()
         self.tabs.addTab(self.issues_page, "同步问题")
-        self.tabs.addTab(side, "当前挂载设置")
+        self.tabs.addTab(self.settings_page, '当前挂载设置')
+        for index, glyph in enumerate(['overview', 'folder', 'history', 'alert', 'settings']):
+            self.tabs.setTabIcon(index, icon(glyph))
         self.tabs.currentChanged.connect(self.tab_changed)
         self.refresh_timer = QTimer(self)
         self.refresh_timer.setSingleShot(True)
@@ -535,8 +585,8 @@ class MainWindow(QMainWindow):
         self.release_timer.setInterval(250)
         self.release_timer.timeout.connect(self.poll_release_job)
         self.bus.availability.connect(self.service_availability)
-        for label in self.findChildren(QLabel):
-            label.setTextFormat(Qt.PlainText)
+        for widget in self.findChildren(QLabel):
+            widget.setTextFormat(Qt.PlainText)
         self.apply_theme()
         QTimer.singleShot(0, self, self.start)
 
@@ -667,10 +717,12 @@ class MainWindow(QMainWindow):
                 row["phase"],
                 row["progress_text"],
             ])
-            item.setToolTip(0, row["path"])
+            item.setToolTip(0, row['path'])
+            item.setData(3, Qt.UserRole, row['percent'])
             self.transfer_table.addTopLevelItem(item)
         visible = bool(self.transfer_rows)
         more = visible and self.transfer_count > 8
+        self.transfer_table.setFixedHeight(42 + 46 * min(3, len(self.transfer_rows)))
         self.transfer_table.setVisible(visible)
         self.transfer_more.setVisible(more)
         if more:
@@ -743,6 +795,7 @@ class MainWindow(QMainWindow):
         name.setObjectName("muted")
         result = QLabel(value)
         result.setObjectName("metric")
+        result.setWordWrap(True)
         inner.addWidget(name)
         inner.addWidget(result)
         layout.addWidget(frame, 1)
@@ -789,7 +842,7 @@ class MainWindow(QMainWindow):
         if not self.profile:
             self.show_error("无法启动挂载：当前挂载配置尚未载入。")
             return False
-        self.start_service(enable=True)
+        self.start_service(enable=False)
         return True
 
     def service_started(self, error):
@@ -797,7 +850,85 @@ class MainWindow(QMainWindow):
             self.show_error(error)
         self.schedule_refresh()
 
+    def render_sync_mode(self):
+        data = self.overview or {}
+        full = data.get('sync_mode') == 'full'
+        supported = data.get('sync_mode') in ('on_demand', 'full')
+        writable = data.get('writable') is True
+        available = (supported and writable and not data.get('preview_only')
+                     and data.get('full_sync_available') is True)
+        self.mode_panel.setVisible(bool(data))
+        self.mode_button.setText('切换为按需同步' if full else '开启全量同步')
+        current = self.mode_context()
+        self.mode_button.setEnabled(bool(current and (full or available) and not self.mode_pending))
+        self.mode_title.setText(('双向' if writable else '') + ('全量同步' if full else '按需同步'))
+        cache = data.get('cache_availability') or {}
+        offline, total = self.count(cache.get('offline')), self.count(cache.get('total'))
+        self.coverage.setVisible(full and total > 0)
+        if total:
+            self.coverage.setValue(min(1000, offline * 1000 // total))
+        if full:
+            text = f'本地可用 {offline:,} / {total:,} 个文件。' if total else ''
+            if not available or data.get('connection') != 'online':
+                text += '当前暂停自动下载，已有内容继续保留。'
+            else:
+                text += '自动下载新文件，挂载目录中的修改会上传到 NAS。'
+        elif not supported:
+            text = '请更新后台服务后再设置全量同步。'
+        elif data.get('preview_only'):
+            text = '当前正在预览目录，初始化完成后可设置全量同步。'
+        elif not writable:
+            text = '当前为只读挂载。请在读写设置中检查权限。'
+        elif not available:
+            text = '目录初始化完成且允许访问后可开启全量同步。'
+        else:
+            text = '打开文件时下载内容，挂载目录中的修改会上传到 NAS。'
+        self.mode_description.setText(text)
+
+    def mode_context(self):
+        task = (self.profile or {}).get('task_id')
+        owner = self.bus.owner
+        if not owner or not task or (self.overview or {}).get('task_id') != task:
+            return None
+        return task, owner, self.overview.get('sync_mode')
+
+    def change_sync_mode(self):
+        context = self.mode_context()
+        if not context or self.mode_pending or not self.mode_button.isEnabled():
+            return
+        task, owner, mode = context
+        target = 'on_demand' if mode == 'full' else 'full'
+        message = ('将自动下载此挂载内允许同步的全部文件，可能超出缓存预算。请确认磁盘空间充足。'
+                   '挂载期间，修改与删除会同步到 NAS。卸载后无法通过此目录访问缓存。'
+                   if target == 'full' else
+                   '手动固定的文件继续保留。其他已下载内容将重新受缓存预算限制，超额内容可能被回收。')
+        if QMessageBox.question(self, self.mode_button.text(), message,
+                                QMessageBox.Yes | QMessageBox.Cancel, QMessageBox.Cancel) != QMessageBox.Yes:
+            return
+        if context != self.mode_context() or not self.mode_button.isEnabled():
+            return
+        self.mode_pending = context
+        self.mode_button.setEnabled(False)
+
+        def saved(result, error):
+            self.mode_pending = None
+            self.render_sync_mode()
+            if owner != self.bus.owner or task != (self.profile or {}).get('task_id'):
+                return
+            if (error or not isinstance(result, dict) or result.get('schema') != 1 or result.get('saved') is not True
+                    or result.get('sync_mode') != target):
+                self.show_error('未能确认同步方式。请检查后台版本、连接和读写权限。')
+                return
+            self.refresh()
+
+        body = json.dumps({'schema': 1, 'task_id': task, 'sync_mode': target})
+        self.bus.call('SetSyncMode', (body,), callback=saved)
+
     def offline_ui(self):
+        self.mode_panel.hide()
+        self.open_folder.hide()
+        self.connect_button.setVisible(not self.profile)
+        self.pause.setVisible(bool(self.profile))
         self.overview = {}
         self._listing_ready = False
         self.upload_block_label.hide()
@@ -838,7 +969,7 @@ class MainWindow(QMainWindow):
         self.auto_unlock_attempted = False
         self.pending_password = password
         self.pending_password_remember = self.wizard_remembered()
-        self.start_service(enable=True)
+        self.start_service(enable=autostart.should_enable_new_mount())
 
     def owns_catalog_transition(self, old_task, new_profile):
         if new_profile is None:
@@ -912,6 +1043,7 @@ class MainWindow(QMainWindow):
 
         process.finished.connect(stopped)
         process.errorOccurred.connect(lambda _error: self.change_folder.setEnabled(True))
+        prepare_systemctl(process)
         process.start("/usr/bin/systemctl", ["--user", "stop", self.launcher.unit])
         timer.start(30000)
 
@@ -1310,6 +1442,7 @@ class MainWindow(QMainWindow):
             return
         previous = self.overview
         self.overview = data
+        self.render_sync_mode()
         self.permission_label.setText(permission_text(data))
         self.permission_settings.setEnabled("write_policy_revision" in data)
         self.permission_recheck.setEnabled("write_policy_revision" in data)
@@ -1336,12 +1469,17 @@ class MainWindow(QMainWindow):
         self.render_progress(data.get("initialization"))
         self.update_sync_card(data)
         self.update_availability_card(data)
-        self.account.setText(f"{data.get('username','')}\n{data.get('host','')}")
+        self.account.setText(f"{data.get('username','')}  ·  {data.get('host','')}")
+        self.connect_button.setVisible(state == 'locked')
+        self.connect_button.setText('登录 NAS')
+        self.open_folder.setVisible(state != 'locked')
+        self.pause.setVisible(state != 'locked')
+        self.pause.setIcon(icon('play' if state == 'paused' else 'pause'))
         self.configure.setText("解锁 / 重新登录")
         self.configure.setEnabled(self.profile is not None)
         scope_name = Path(data.get("scope_path", "/")).name or "同步根目录"
         self.files_title.setText(scope_name)
-        self.subtitle.setText(f"{scope_name}  ·  本地文件夹 {Path(data['mount']).name}")
+        self.subtitle.setText(f"{data.get('scope_path', '/')}   ⇄   {data['mount']}")
         self.subtitle.setToolTip(f"{data.get('scope_path','')} → {data['mount']}")
         self.setWindowTitle(Path(data["mount"]).name + " · Drive Native")
         self.open_folder.setEnabled(data["mounted"])
@@ -1429,6 +1567,8 @@ class MainWindow(QMainWindow):
             self.unlock_if_matching(password)
         elif error:
             self.show_error(error)
+        elif self.overview.get('connection') == 'locked':
+            self.show_keyring_notice('没有可用的已保存密码。请解锁系统钥匙串，或点击“解锁 / 重新登录”保存 NAS 密码。')
 
     def wizard_remembered(self):
         """True when the setup wizard asked to remember the credential.
@@ -2011,6 +2151,8 @@ class MainWindow(QMainWindow):
             ("释放空间", "ReleaseSpace", None),
             ("重试下载", "RetryDownloads", None),
         ]:
+            if (self.overview or {}).get('sync_mode') == 'full' and method != 'RetryDownloads':
+                continue
             action = menu.addAction(title)
             action.triggered.connect(
                 lambda _checked=False, m=method, v=value: self.apply_action(selected, m, v)
@@ -2021,6 +2163,9 @@ class MainWindow(QMainWindow):
         if (self.overview or {}).get("preview_only") is True or any(
                 row.get("status") == "initializing" for row in rows):
             self.show_error("初始化预览期间暂不能固定、释放或修改文件。")
+            return
+        if (self.overview or {}).get('sync_mode') == 'full' and method in ('SetPinned', 'ReleaseSpace'):
+            self.show_error('全量同步会保留所有可用文件。如需释放空间，请先切换为按需同步。')
             return
         if method == "ReleaseSpace":
             self.begin_release(rows)

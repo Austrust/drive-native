@@ -393,6 +393,7 @@ class UnifiedTests(unittest.TestCase):
             finished = Signal(int, object)
             errorOccurred = Signal(object)
             NormalExit = QProcess.NormalExit
+            def setProcessEnvironment(self, env): self.environment = env
             def start(self, *_args): pass
             def kill(self): pass
         old = dict(self.records[0][1], tls_name='fixture')

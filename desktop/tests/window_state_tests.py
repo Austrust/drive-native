@@ -1,10 +1,11 @@
 """Window state cards and file columns stay on independent axes."""
+import json
 import os
 import tempfile
 import unittest
 from unittest.mock import patch
 from PySide6.QtCore import QObject, Signal, Qt, QCoreApplication, QEvent
-from PySide6.QtWidgets import QApplication, QMainWindow
+from PySide6.QtWidgets import QApplication, QMainWindow, QMessageBox
 from drive_native_gui.window import MainWindow
 
 app = QApplication.instance() or QApplication([])
@@ -77,6 +78,74 @@ class WindowStateTests(unittest.TestCase):
             p.stop()
         self.env.stop()
         self.tmp.cleanup()
+
+    def show_mode(self, **changes):
+        data = dict(task_id=TASK, writable=True, sync_mode='on_demand', full_sync_available=True)
+        data.update(changes)
+        self.window.received_overview(overview(**data), None)
+
+    def test_mode_requires_same_writable_task_and_capable_service(self):
+        for changes in (dict(sync_mode=None), dict(task_id='wrong'), dict(writable=False),
+                        dict(preview_only=True), dict(full_sync_available=False)):
+            self.show_mode(**changes)
+            self.assertFalse(self.window.mode_button.isEnabled(), changes)
+        self.bus.owner = ''
+        self.show_mode()
+        self.assertFalse(self.window.mode_button.isEnabled())
+        self.assertNotIn('SetSyncMode', self.bus.calls)
+
+    def test_full_mode_waits_for_reply_and_retains_uploads(self):
+        self.show_mode()
+        with patch.object(QMessageBox, 'question', return_value=QMessageBox.Yes) as confirm:
+            self.window.mode_button.click()
+            self.assertIn('磁盘空间', confirm.call_args.args[2])
+            self.assertIn('删除', confirm.call_args.args[2])
+            self.window.mode_button.click()
+        self.assertEqual(self.bus.calls.count('SetSyncMode'), 1)
+        self.assertEqual(json.loads(self.bus.calls_with_args[-1][1][0]),
+                         {'schema': 1, 'task_id': TASK, 'sync_mode': 'full'})
+        with patch.object(self.window, 'refresh') as refresh:
+            self.bus.waiting[-1][1]({'schema': 1, 'saved': True, 'sync_mode': 'full'}, None)
+            refresh.assert_called_once()
+        self.show_mode(sync_mode='full', cache_availability={'offline': 3, 'total': 4})
+        self.assertEqual(self.window.mode_title.text(), '双向全量同步')
+        self.assertEqual(self.window.coverage.value(), 750)
+        self.assertIn('上传', self.window.mode_description.text())
+        with patch.object(self.window, 'show_error') as report:
+            for method in ('SetPinned', 'ReleaseSpace'):
+                self.window.apply_action([{'path': 'sample'}], method, None)
+                self.assertNotIn(method, self.bus.calls)
+            self.assertEqual(report.call_count, 2)
+
+    def test_exit_full_even_after_permission_loss_and_reject_wrong_response(self):
+        self.show_mode(sync_mode='full', writable=False, full_sync_available=False)
+        self.assertTrue(self.window.mode_button.isEnabled())
+        self.assertNotIn('双向', self.window.mode_title.text())
+        with patch.object(QMessageBox, 'question', return_value=QMessageBox.Yes):
+            self.window.mode_button.click()
+        self.assertEqual(json.loads(self.bus.calls_with_args[-1][1][0])['sync_mode'], 'on_demand')
+        with patch.object(self.window, 'show_error') as report:
+            self.bus.waiting[-1][1]({'schema': 1, 'saved': True, 'sync_mode': 'full'}, None)
+            report.assert_called_once()
+        self.assertTrue(self.window.mode_button.isEnabled())
+
+    def test_mode_confirmation_revalidates_owner_and_ignores_late_reply(self):
+        self.show_mode(connection='paused')
+        def changed(*args):
+            self.bus.owner = ':2.other'
+            return QMessageBox.Yes
+        with patch.object(QMessageBox, 'question', side_effect=changed):
+            self.window.mode_button.click()
+        self.assertNotIn('SetSyncMode', self.bus.calls)
+        self.show_mode(connection='paused')
+        with patch.object(QMessageBox, 'question', return_value=QMessageBox.Yes):
+            self.window.mode_button.click()
+        self.assertEqual(self.bus.calls[-1], 'SetSyncMode')
+        self.bus.owner = ':3.other'
+        with patch.object(self.window, 'show_error') as report:
+            self.bus.waiting[-1][1](None, 'previous service stopped')
+            report.assert_not_called()
+        self.assertIsNone(self.window.mode_pending)
 
     def test_three_cards_are_independent_axes(self):
         self.window.received_overview(overview(

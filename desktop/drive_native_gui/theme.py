@@ -1,24 +1,25 @@
 """Consistent Qt foreground/background pairs across third-party Mint themes."""
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QColor, QPalette
+from PySide6.QtWidgets import QApplication
 
 def palette_for(dark):
     p = QPalette()
     values = {
-        QPalette.Window: "#20242b" if dark else "#f5f6f8",
-        QPalette.WindowText: "#f1f3f5" if dark else "#202631",
-        QPalette.Base: "#292e37" if dark else "#ffffff",
-        QPalette.AlternateBase: "#323945" if dark else "#edf0f5",
-        QPalette.Text: "#f1f3f5" if dark else "#202631",
-        QPalette.Button: "#292e37" if dark else "#ffffff",
-        QPalette.ButtonText: "#f1f3f5" if dark else "#202631",
+        QPalette.Window: "#171e2b" if dark else "#f7f9fd",
+        QPalette.WindowText: "#f1f3f5" if dark else "#172947",
+        QPalette.Base: "#202939" if dark else "#ffffff",
+        QPalette.AlternateBase: "#283448" if dark else "#f2f5fb",
+        QPalette.Text: "#f1f3f5" if dark else "#172947",
+        QPalette.Button: "#202939" if dark else "#ffffff",
+        QPalette.ButtonText: "#f1f3f5" if dark else "#172947",
         QPalette.Highlight: "#355bb0",
         QPalette.HighlightedText: "#ffffff",
-        QPalette.ToolTipBase: "#292e37" if dark else "#ffffff",
-        QPalette.ToolTipText: "#f1f3f5" if dark else "#202631",
+        QPalette.ToolTipBase: "#202939" if dark else "#ffffff",
+        QPalette.ToolTipText: "#f1f3f5" if dark else "#172947",
         QPalette.PlaceholderText: "#b5bfce" if dark else "#596575",
         QPalette.Mid: "#aab5c5" if dark else "#626d7c",
-        QPalette.Midlight: "#566171" if dark else "#c5ccd6",
+        QPalette.Midlight: "#38485e" if dark else "#dce4ef",
         QPalette.Link: "#9ebdff" if dark else "#2855ad",
     }
     for group in (QPalette.Active, QPalette.Inactive, QPalette.Disabled):
@@ -42,21 +43,53 @@ def install_theme(app):
 
 
 def apply_window_theme(window):
-    muted = "#a8b2c2" if window.palette().color(QPalette.Window).lightness() < 128 else "#626d7c"
-    stylesheet = """QWidget{font-size:14px;} QMainWindow{background:palette(window);}
-        QFrame#sidebar{background:palette(base);border-right:1px solid palette(midlight);}
-        QLabel#brand{font-size:22px;font-weight:700;} QLabel#heading{font-size:27px;font-weight:650;}
-        QLabel#metric{font-size:24px;font-weight:600;} QLabel#muted{color:MUTED_COLOR;font-size:12px;}
-        QFrame#card{background:palette(base);border:1px solid palette(midlight);border-radius:12px;}
-        QPushButton{color:palette(button-text);padding:9px 14px;border:1px solid palette(midlight);border-radius:7px;background:palette(base);}
-        QPushButton:hover{background:palette(alternate-base);} QPushButton:disabled{color:palette(mid);}
-        QPushButton#primary,QPushButton#navigation{background:#446fd1;color:white;border:none;}
-        QLineEdit{color:palette(text);selection-background-color:palette(highlight);selection-color:palette(highlighted-text);padding:9px;border:1px solid palette(midlight);border-radius:6px;background:palette(base);}
-        QTreeWidget{border:1px solid palette(midlight);border-radius:9px;background:palette(base);color:palette(text);selection-background-color:palette(highlight);selection-color:palette(highlighted-text);outline:none;}
-        QTreeWidget::item{padding:10px 6px;} QHeaderView::section{padding:10px;background:palette(alternate-base);border:none;text-align:left;}
-        QLabel#message{padding:12px;border-radius:8px;background:palette(alternate-base);}
+    # A styled window may still have its previous palette during a theme switch.
+    dark = is_dark_palette(QApplication.palette())
+    colors = {'MUTED': '#a8b2c2' if dark else '#626d7c',
+              'ACTIVE': '#97bdff' if dark else '#225bd5',
+              'SOFT': '#293f61' if dark else '#e5eeff'}
+    stylesheet = """
+        QWidget {font-size:14px;}
+        QMainWindow, QScrollArea {background:palette(window);}
+        QFrame#sidebar {background:palette(base);border-right:1px solid palette(midlight);}
+        QLabel#brand {font-size:18px;font-weight:700;}
+        QLabel#heading {font-size:26px;font-weight:700;}
+        QLabel#section {font-size:18px;font-weight:600;}
+        QLabel#metric {font-size:22px;font-weight:600;}
+        QLabel#muted, QLabel#transferSummary {color:MUTED;font-size:13px;}
+        QFrame#card, QGroupBox {background:palette(base);border:1px solid palette(midlight);border-radius:13px;}
+        QGroupBox {padding:42px 14px 10px 14px;font-weight:bold;font-size:16px;}
+        QGroupBox::title {subcontrol-origin:padding;left:21px;top:14px;}
+        QCheckBox {spacing:9px;padding:3px 0;}
+        QPushButton {color:palette(button-text);padding:8px 13px;border:1px solid palette(midlight);border-radius:8px;background:palette(base);}
+        QPushButton:hover {background:palette(alternate-base);border-color:ACTIVE;}
+        QPushButton:pressed, QPushButton:checked {background:SOFT;color:ACTIVE;}
+        QPushButton#primary {padding:10px 17px;background:#245fe1;color:white;font-weight:600;border:1px solid #245fe1;}
+        QPushButton#primary:hover {background:#174fc8;}
+        QPushButton:disabled, QPushButton#primary:disabled {color:palette(mid);background:palette(alternate-base);border-color:palette(midlight);}
+        QPushButton:focus, QLineEdit:focus, QTreeWidget:focus {border:1px solid ACTIVE;}
+        QLineEdit {color:palette(text);padding:9px;border:1px solid palette(midlight);border-radius:7px;background:palette(base);}
+        QTreeWidget {border:1px solid palette(midlight);border-radius:10px;background:palette(base);color:palette(text);selection-background-color:SOFT;selection-color:ACTIVE;}
+        QTreeWidget::item {padding:9px 10px;}
+        QTreeWidget#rail {border:1px solid transparent;background:transparent;outline:none;}
+        QTreeWidget#rail:focus {border:1px solid transparent;}
+        QTreeWidget#rail::item:selected:focus {border-left:3px solid ACTIVE;}
+        QTreeWidget#rail::item {padding:10px 8px;margin:2px 0;border-radius:8px;}
+        QTreeWidget#rail::item:hover {background:palette(alternate-base);}
+        QTreeWidget#rail::item:selected {background:SOFT;color:ACTIVE;font-weight:600;}
+        QTreeWidget#rail::branch {background:transparent;}
+        QHeaderView::section {color:MUTED;font-size:13px;padding:9px 12px;background:palette(alternate-base);border:none;}
+        QLabel#message {padding:12px;border-radius:8px;background:SOFT;}
+        QTabWidget::pane {border:0;border-top:1px solid palette(midlight);}
+        QTabBar::tab {padding:12px 13px;margin-right:10px;color:MUTED;border-bottom:3px solid transparent;}
+        QTabBar::tab:hover {color:ACTIVE;}
+        QTabBar::tab:selected {color:ACTIVE;border-bottom:3px solid ACTIVE;font-weight:600;}
+        QProgressBar#coverage {border:0;border-radius:3px;background:palette(midlight);}
+        QProgressBar#coverage::chunk {border-radius:3px;background:#3675eb;}
     """
-    window.setStyleSheet(stylesheet.replace("MUTED_COLOR", muted))
+    for token, value in colors.items():
+        stylesheet = stylesheet.replace(token, value)
+    window.setStyleSheet(stylesheet)
 
 
 # Semantic status kinds shared by the tray icon and the main window.  Keeping

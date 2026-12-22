@@ -8,17 +8,18 @@ from PySide6.QtGui import QDesktopServices, QKeySequence, QShortcut
 from PySide6.QtCore import QUrl
 from PySide6.QtWidgets import (
     QMainWindow, QWidget, QVBoxLayout, QHBoxLayout, QLabel, QPushButton, QTreeWidget,
-    QTreeWidgetItem, QInputDialog, QStackedWidget, QApplication, QHeaderView, QSplitter,
+    QTreeWidgetItem, QInputDialog, QStackedWidget, QApplication, QHeaderView, QFrame,
     QTabWidget, QMenu, QCheckBox, QGroupBox, QMessageBox,
 )
 from .config import profile_records, config_path, load_gui_settings, save_gui_settings
 from .bus import ClientBus
-from .lifecycle import ServiceLauncher
+from .lifecycle import ServiceLauncher, prepare_systemctl
 from .config import service_unit
 from . import autostart
 from .initialization import progress_text
 from .shutdown import STOP_DEADLINE_SECONDS, blocking_reason_text, shutdown_text, ShutdownWatcher
 from .theme import apply_window_theme
+from .dashboard import MountDelegate, ProgressDelegate, icon, label, metric, scroll_page
 from .queue_health import queue_caption, queue_notice, uncertain_operations
 from .history import HistoryPage, HistorySource
 from .transfers import PHASES as TRANSFER_PHASES, transfer_row
@@ -173,6 +174,7 @@ class LoginAutostart(QObject):
             AUTOSTART_QUERY_TIMEOUT_MS if self.mode == "query" else AUTOSTART_ACTION_TIMEOUT_MS
         )
         self.timer.start(timeout)
+        prepare_systemctl(process)
         process.start(argv[0], argv[1:])
 
     def _finished(self, process, code, status):
@@ -308,66 +310,138 @@ class MountManager(QMainWindow):
         self.transfer_requests = 0
         self.transfer_updates = 0
         root = QWidget(); self.setCentralWidget(root)
-        shell = QVBoxLayout(root)
-        navigation = QHBoxLayout()
-        add_button = QPushButton("添加挂载…"); add_button.clicked.connect(self.add)
-        navigation.addWidget(add_button)
-        navigation.addWidget(QLabel("关闭界面不会停止后台同步")); navigation.addStretch()
-        self.exit_button = QPushButton("退出…")
-        navigation.addWidget(self.exit_button)
-        shell.addLayout(navigation)
-        body = QSplitter(Qt.Horizontal); shell.addWidget(body, 1)
-        self.navigation = QTreeWidget(); self.navigation.setHeaderHidden(True)
-        self.navigation.setMinimumWidth(150); self.navigation.setMaximumWidth(300)
-        self.navigation.setAccessibleName("挂载导航")
+        shell = QHBoxLayout(root)
+        shell.setContentsMargins(0, 0, 0, 0)
+        shell.setSpacing(0)
+        sidebar = QFrame()
+        sidebar.setObjectName('sidebar')
+        sidebar.setFixedWidth(212)
+        shell.addWidget(sidebar)
+        rail = QVBoxLayout(sidebar)
+        rail.setContentsMargins(14, 26, 14, 20)
+        brand = QHBoxLayout()
+        brand.setContentsMargins(8, 0, 0, 20)
+        brand.setSpacing(10)
+        mark = QLabel()
+        mark.setPixmap(icon('brand').pixmap(34, 34))
+        brand.addWidget(mark)
+        brand.addWidget(label('Drive Native', 'brand'), 1)
+        rail.addLayout(brand)
+        self.navigation = QTreeWidget()
+        self.navigation.setObjectName('rail')
+        self.navigation.setHeaderHidden(True)
+        self.navigation.setIndentation(0)
+        self.navigation.setRootIsDecorated(False)
+        self.navigation.setItemsExpandable(False)
+        self.navigation.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.navigation.setAccessibleName('挂载导航')
         self.navigation.itemActivated.connect(self.open_navigation_item)
-        body.addWidget(self.navigation)
-        self.stack = QStackedWidget(); body.addWidget(self.stack)
-        self.all_page = QWidget(); self.stack.addWidget(self.all_page)
+        rail.addWidget(self.navigation, 1)
+        rail.addWidget(label('关闭窗口后继续后台同步', 'muted'), 0, Qt.AlignCenter)
+        self.exit_button = QPushButton('退出…')
+        self.exit_button.setIcon(icon('exit'))
+        rail.addWidget(self.exit_button)
+        self.stack = QStackedWidget()
+        shell.addWidget(self.stack, 1)
+        self.all_page = QWidget()
+        self.stack.addWidget(self.all_page)
         self.build_settings_page()
         self.stack.addWidget(self.settings_page)
         self.navigation.currentItemChanged.connect(self.navigate)
         all_layout = QVBoxLayout(self.all_page)
-        self.all_tabs = QTabWidget(); all_layout.addWidget(self.all_tabs)
-        all_overview = QWidget(); self.all_tabs.addTab(all_overview, "概览")
+        all_layout.setContentsMargins(30, 22, 30, 18)
+        heading = QHBoxLayout()
+        heading.addWidget(label('同步概览', 'heading'), 1)
+        add_button = QPushButton('添加挂载')
+        add_button.setObjectName('primary')
+        add_button.setIcon(icon('add', 'white'))
+        add_button.clicked.connect(self.add)
+        heading.addWidget(add_button)
+        all_layout.addLayout(heading)
+        self.all_tabs = QTabWidget()
+        all_layout.addWidget(self.all_tabs)
+        scroll, all_overview = scroll_page()
+        self.all_tabs.addTab(scroll, icon('overview'), '概览')
         self.history_page = HistoryPage(self.history_sources, self, mount_actions=self)
-        self.all_tabs.addTab(self.history_page, "同步历史")
+        self.all_tabs.addTab(self.history_page, icon('history'), '同步历史')
         layout = QVBoxLayout(all_overview)
-        title = QLabel("我的挂载"); title.setStyleSheet("font-size: 25px; font-weight: 600; padding: 12px 0;")
-        layout.addWidget(title)
-        layout.addWidget(QLabel("多个目录可以同时挂载。每个挂载独立连接、缓存和同步，关闭窗口不会停止挂载。"))
+        layout.setContentsMargins(0, 16, 0, 0)
+        layout.setSpacing(12)
+        metrics = QHBoxLayout()
+        metrics.setSpacing(16)
+        self.mounted_metric = metric(metrics, '已挂载', 'drive', '#3978ed')
+        self.active_metric = metric(metrics, '传输中', 'transfer', '#139e87')
+        self.issue_metric = metric(metrics, '待处理', 'alert', '#e38a31')
+        layout.addLayout(metrics)
+        layout.addSpacing(2)
         bar = QHBoxLayout()
-        for label, fn in [("查看挂载", self.open_task), ("启动挂载", self.start), ("暂停 / 恢复", self.pause), ("打开文件夹", self.open_folder)]:
-            button = QPushButton(label); button.clicked.connect(fn); bar.addWidget(button)
-        bar.addStretch(); layout.addLayout(bar)
+        bar.addWidget(label('我的挂载', 'section'), 1)
+        self.row_actions = []
+        for text, symbol, fn in [('查看详情', 'overview', self.open_task), ('启动挂载', 'play', self.start),
+                                 ('暂停同步', 'pause', self.pause), ('打开文件夹', 'folder', self.open_folder)]:
+            button = QPushButton(text)
+            button.setIcon(icon(symbol))
+            button.clicked.connect(fn)
+            self.row_actions.append(button)
+            bar.addWidget(button)
+        layout.addLayout(bar)
         self.table = QTreeWidget()
-        self.table.setHeaderLabels(["挂载名称", "状态", "同步活动", "问题", "远端目录", "本地位置"])
-        self.table.setRootIsDecorated(False); self.table.setAlternatingRowColors(True)
-        self.table.header().setMinimumSectionSize(120)
-        self.table.header().setSectionResizeMode(QHeaderView.Stretch)
+        self.table.setHeaderLabels(['挂载名称', '状态', '同步活动', '问题', '远端目录', '本地位置'])
+        self.table.setRootIsDecorated(False)
+        self.table.setMouseTracking(True)
+        self.table.setMinimumHeight(126)
+        self.table.setItemDelegate(MountDelegate(self.table))
+        self.table.header().setStretchLastSection(False)
+        self.table.header().setSectionResizeMode(0, QHeaderView.Stretch)
+        self.table.header().setMinimumSectionSize(100)
+        for column, width in [(1, 117), (2, 134), (3, 109)]:
+            self.table.setColumnWidth(column, width)
+        self.table.hideColumn(4)
+        self.table.hideColumn(5)
         self.table.itemDoubleClicked.connect(lambda *_: self.open_task())
-        self.table.setAccessibleName("所有挂载列表")
+        self.table.currentItemChanged.connect(self.update_actions)
+        self.table.setAccessibleName('所有挂载列表')
         self.table.setContextMenuPolicy(Qt.CustomContextMenu)
         self.table.customContextMenuRequested.connect(self.show_mount_menu)
         layout.addWidget(self.table, 1)
-        self.transfer_summary = QLabel("当前没有正在传输的文件")
-        self.transfer_summary.setObjectName("transferSummary")
-        self.transfer_summary.setAccessibleName("所有挂载的当前传输摘要")
+        self.empty = QFrame()
+        self.empty.setObjectName('card')
+        welcome = QVBoxLayout(self.empty)
+        welcome.addStretch()
+        welcome.addWidget(label('连接你的第一个 NAS 目录', 'section'), 0, Qt.AlignCenter)
+        welcome.addWidget(label('选择远端目录和本地位置，连接后即可设置同步方式。', 'muted'), 0, Qt.AlignCenter)
+        connect = QPushButton('连接 NAS')
+        connect.setObjectName('primary')
+        connect.clicked.connect(self.add)
+        welcome.addWidget(connect, 0, Qt.AlignCenter)
+        welcome.addStretch()
+        layout.addWidget(self.empty, 1)
+        transfers = QHBoxLayout()
+        transfers.addWidget(label('当前传输', 'section'))
+        transfers.addSpacing(8)
+        self.transfer_summary = QLabel('当前没有正在传输的文件')
+        self.transfer_summary.setObjectName('transferSummary')
+        self.transfer_summary.setAccessibleName('所有挂载的当前传输摘要')
         self.transfer_summary.setWordWrap(True)
-        layout.addWidget(self.transfer_summary)
+        transfers.addWidget(self.transfer_summary, 1)
+        layout.addLayout(transfers)
         self.transfer_table = QTreeWidget()
-        self.transfer_table.setObjectName("transferTable")
-        self.transfer_table.setAccessibleName("所有挂载的当前传输")
-        self.transfer_table.setHeaderLabels(["挂载", "文件", "阶段", "正文进度"])
+        self.transfer_table.setObjectName('transferTable')
+        self.transfer_table.setAccessibleName('所有挂载的当前传输')
+        self.transfer_table.setHeaderLabels(['挂载', '文件', '阶段', '传输进度'])
         self.transfer_table.setRootIsDecorated(False)
-        self.transfer_table.setAlternatingRowColors(True)
-        self.transfer_table.header().setMinimumSectionSize(120)
-        self.transfer_table.header().setSectionResizeMode(QHeaderView.Stretch)
-        self.transfer_table.setMaximumHeight(180)
+        self.transfer_table.setSelectionMode(QTreeWidget.NoSelection)
+        self.transfer_table.setItemDelegateForColumn(3, ProgressDelegate(self.transfer_table))
+        self.transfer_table.header().setMinimumSectionSize(96)
+        self.transfer_table.header().setSectionResizeMode(1, QHeaderView.Stretch)
+        self.transfer_table.setColumnWidth(0, 116)
+        self.transfer_table.setColumnWidth(2, 102)
+        self.transfer_table.setColumnWidth(3, 160)
         self.transfer_table.setVisible(False)
         layout.addWidget(self.transfer_table)
-        self.message = QLabel(); self.message.setWordWrap(True); layout.addWidget(self.message)
-        body.setStretchFactor(1, 1); body.setSizes([190, 1000])
+        self.message = label('', 'muted')
+        self.message.setWordWrap(True)
+        layout.addWidget(self.message)
         self.timer = QTimer(self); self.timer.setInterval(2000); self.timer.timeout.connect(self.refresh_catalog); self.timer.start()
         self.stop_timer = QTimer(self); self.stop_timer.setInterval(500); self.stop_timer.timeout.connect(self.poll_stop_tasks)
         # Transfers are polled even while hidden: the tray must stay accurate
@@ -413,15 +487,13 @@ class MountManager(QMainWindow):
         self.apply_theme()
 
     def build_settings_page(self):
-        self.settings_page = QWidget()
+        self.settings_page, page = scroll_page()
         self.settings_page.setAccessibleName("全局界面设置")
-        settings = QVBoxLayout(self.settings_page)
-        heading = QLabel("全局界面设置")
-        heading.setStyleSheet("font-size: 25px; font-weight: 600; padding: 12px 0;")
-        settings.addWidget(heading)
-        intro = QLabel("这里的设置只影响登录自启、桌面通知和界面行为，不会改变任何挂载的连接、目录、缓存或远端数据；通知等界面偏好修改会立即保存。")
-        intro.setWordWrap(True); settings.addWidget(intro)
-
+        settings = QVBoxLayout(page)
+        settings.setContentsMargins(30, 24, 30, 22)
+        settings.setSpacing(16)
+        settings.addWidget(label('全局设置', 'heading'))
+        settings.addWidget(label('应用于这台电脑上的所有挂载，更改后自动保存。', 'muted'))
         startup_box = QGroupBox("启动")
         startup_layout = QVBoxLayout(startup_box)
         self.login_autostart_check = QCheckBox(
@@ -437,11 +509,7 @@ class MountManager(QMainWindow):
         self.login_autostart_status.setObjectName("loginAutostartStatus")
         self.login_autostart_status.setWordWrap(True)
         startup_layout.addWidget(self.login_autostart_status)
-        startup_note = QLabel(
-            "启用后，登录系统时会自动启动已配置挂载的后台同步服务，并运行托盘图标，"
-            "无需先打开主窗口。关闭此项不会停止当前正在运行的同步；"
-            "自启状态以 systemd 用户单元和 ~/.config/autostart 为准，不写入界面设置文件。"
-        )
+        startup_note = label('登录桌面后自动挂载已启用的目录。请将密码保存到随登录解锁的系统钱包。关闭自启不会中断当前同步。', 'muted')
         startup_note.setWordWrap(True)
         startup_layout.addWidget(startup_note)
         settings.addWidget(startup_box)
@@ -457,29 +525,29 @@ class MountManager(QMainWindow):
 
         notifications_box = QGroupBox("桌面通知")
         notifications_layout = QVBoxLayout(notifications_box)
-        self.problems_check = QCheckBox("同步问题通知（需要登录、需要处理、持续同步失败）")
+        self.problems_check = QCheckBox("登录失效、冲突或同步持续失败时通知我")
         self.problems_check.setAccessibleName("同步问题通知")
         notifications_layout.addWidget(self.problems_check)
-        self.success_check = QCheckBox("同步成功通知（默认关闭；按挂载合并，不逐个文件提示）")
+        self.success_check = QCheckBox("同步成功时按挂载汇总通知（默认关闭）")
         self.success_check.setAccessibleName("同步成功通知")
         notifications_layout.addWidget(self.success_check)
-        notification_note = QLabel("托盘不可用时自动改用系统通知；系统通知也不可用时只在界面内显示状态。同一挂载的同类问题 30 分钟内不会重复提示；点击通知可打开对应挂载。")
+        notification_note = label('同一挂载的同类问题在 30 分钟内只提醒一次。点击通知即可查看详情。', 'muted')
         notification_note.setWordWrap(True); notifications_layout.addWidget(notification_note)
         settings.addWidget(notifications_box)
 
         history_box = QGroupBox("同步历史")
         history_layout = QVBoxLayout(history_box)
-        history_note = QLabel("同步历史默认保留 30 天 / 10,000 条，用于查看已完成的同步记录；清理只删除历史记录，不会删除本地或远端文件。保留期限可在各挂载的“同步历史”页面调整。")
+        history_note = label('默认保留 30 天，最多 10,000 条。可在各挂载的同步历史中调整。清理记录不会删除文件。', 'muted')
         history_note.setWordWrap(True); history_layout.addWidget(history_note)
         self.open_history_button = QPushButton("打开同步历史")
         self.open_history_button.setAccessibleName("打开同步历史")
         self.open_history_button.clicked.connect(lambda: self.show_history())
-        history_layout.addWidget(self.open_history_button)
+        history_layout.addWidget(self.open_history_button, 0, Qt.AlignLeft)
         settings.addWidget(history_box)
 
         behavior_box = QGroupBox("行为与键盘")
         behavior_layout = QVBoxLayout(behavior_box)
-        behavior = QLabel("关闭主窗口时，托盘可用则隐藏窗口并继续后台同步；托盘不可用时保留窗口入口。\n退出菜单可选择仅退出界面，或正常停止全部同步并退出。\n键盘：Ctrl+1…Ctrl+5 切换当前挂载页面的标签页；Ctrl+, 打开全局设置；F6 在导航树与右侧页面之间切换焦点；在导航树中按 Enter 打开所选项。")
+        behavior = label('Ctrl + 1…5    切换挂载标签页        Ctrl + ,    全局设置        F6    切换导航焦点\nCtrl + H    同步历史        Ctrl + W    隐藏到托盘        Ctrl + Q    退出菜单', 'muted')
         behavior.setWordWrap(True); behavior_layout.addWidget(behavior)
         settings.addWidget(behavior_box)
 
@@ -521,7 +589,6 @@ class MountManager(QMainWindow):
 
     def apply_theme(self):
         apply_window_theme(self)
-        self.setStyleSheet(self.styleSheet() + "QListWidget{background:palette(base);color:palette(text);border:1px solid palette(midlight);selection-background-color:palette(highlight);selection-color:palette(highlighted-text);} QListWidget::item{padding:12px 10px;}")
         for page in self.pages.values(): page.apply_theme()
 
     def hide_to_tray(self):
@@ -551,6 +618,26 @@ class MountManager(QMainWindow):
     def selected(self):
         item = self.table.currentItem()
         return item.data(0, Qt.UserRole) if item else None
+
+    def update_actions(self, *_):
+        slot = self.selected()
+        state = self.overviews.get(slot, {})
+        details, start, pause, folder = self.row_actions
+        details.setVisible(slot is not None)
+        start.setVisible(slot is not None and not state.get('mounted'))
+        pause.setVisible(state.get('connection') in ('online', 'paused'))
+        paused = state.get('connection') == 'paused'
+        pause.setText('恢复同步' if paused else '暂停同步')
+        pause.setIcon(icon('play' if paused else 'pause'))
+        folder.setVisible(bool(state.get('mounted')))
+
+    def update_metrics(self):
+        mounted = sum(d.get('mounted') is True for d in self.overviews.values())
+        self.mounted_metric.setText(f'{mounted} / {len(self.records)}')
+        self.active_metric.setText(str(self.transfer_total()))
+        issues = sum(item.data(3, Qt.UserRole) or 0 for item in self.items.values())
+        self.issue_metric.setText(str(issues))
+        self.update_actions()
 
     def refresh_catalog(self):
         try:
@@ -595,7 +682,9 @@ class MountManager(QMainWindow):
             item = QTreeWidgetItem([Path(profile["mount"]).name, "正在读取状态…", "—", "—",
                                     profile["scope"]["path"], profile["mount"]])
             item.setData(0, Qt.UserRole, slot); self.table.addTopLevelItem(item); self.items[slot] = item
-            if slot == selected: self.table.setCurrentItem(item)
+            item.setToolTip(0, f"{profile['scope']['path']}  →  {profile['mount']}")
+            if slot == selected:
+                self.table.setCurrentItem(item)
             if slot not in self.buses:
                 bus = ClientBus(self, instance=slot); self.buses[slot] = bus
                 bus.changed.connect(lambda key=slot: self._legacy_status(key))
@@ -615,8 +704,9 @@ class MountManager(QMainWindow):
         for page in self.pages.values(): page.history_page.refresh()
         if hasattr(self, "tray"): self.tray.activity.history.refresh()
         if hasattr(self, "tray"): self.tray.refresh()
-        if not records: self.message.setText("点击“添加挂载”，为第一个目录设置名称和本地位置。")
-        else: self.message.setText(f"共 {len(records)} 个挂载。双击任务可登录、查看传输或处理错误。")
+        self.empty.setVisible(not records)
+        self.table.setVisible(bool(records))
+        self.message.setText('双击挂载查看详情与同步方式' if records else '')
         # 挂载集合变化会改变需要随登录启动的单元；设置页可见时刷新真实状态。
         if (
             hasattr(self, "login_autostart")
@@ -702,6 +792,10 @@ class MountManager(QMainWindow):
             if profile["task_id"] != expected: return
             self.overviews.pop(slot, None)
             self.items[slot].setData(1, Qt.UserRole, None)
+            self.items[slot].setData(2, Qt.UserRole, None)
+            self.items[slot].setData(3, Qt.UserRole, None)
+            if error or data.get('task_id') != profile['task_id']:
+                self.update_metrics()
             if error:
                 self.items[slot].setText(1, "状态暂不可用")
                 self.items[slot].setText(2, "—"); self.items[slot].setText(3, "—")
@@ -744,6 +838,9 @@ class MountManager(QMainWindow):
                   + int(data.get("connection") in ("needs_attention", "locked"))
                   + int(bool(data.get("background_error")) or bool(data.get("error")))
                   + int(bool(data.get("upload_block"))))
+        item.setData(2, Qt.UserRole, '全量同步' if data.get('sync_mode') == 'full' else '按需同步')
+        item.setData(3, Qt.UserRole, issues)
+        self.update_metrics()
         item.setText(2, activity)
         item.setText(3, "无" if not issues else f"{issues} 项待处理")
         item.setToolTip(2, "当前在途传输来自后台实时状态；待同步操作来自概览。" if activity != "无" else "当前没有传输或待同步操作。")
@@ -902,10 +999,17 @@ class MountManager(QMainWindow):
                 if row is None: continue
                 item = QTreeWidgetItem([Path(profile["mount"]).name, row["path"],
                                         row["phase"], row["progress_text"] or "—"])
+                item.setData(3, Qt.UserRole, row['percent'])
+                if row['direction'] != '—':
+                    upload = row['direction'] == '上传'
+                    item.setIcon(1, icon('upload' if upload else 'download', '#3978ed' if upload else '#159c80'))
+                item.setToolTip(1, row['direction'] + ' · ' + row['path'])
                 self.transfer_table.addTopLevelItem(item)
                 rows += 1
                 if rows >= 8: break
             if rows >= 8: break
+        self.update_metrics()
+        self.transfer_table.setFixedHeight(42 + 46 * min(3, rows))
         self.transfer_table.setVisible(bool(rows))
         self.transfer_table.setToolTip("仅显示部分在途传输；打开各挂载可查看完整列表。" if rows else "")
 
@@ -955,6 +1059,8 @@ class MountManager(QMainWindow):
             (('task', slot), Path(profile['mount']).name) for slot, profile in self.records.items()
         ] + [(('task', slot), page.new_name or '新挂载') for slot, page in self.pages.items() if slot not in self.records] + [(('settings', ''), '全局设置')]:
             item = QTreeWidgetItem([title]); item.setData(0, Qt.UserRole, key)
+            item.setIcon(0, icon({'task': 'folder', 'all': 'overview', 'settings': 'settings'}[key[0]]))
+            item.setToolTip(0, title)
             if key[0] == 'task': group.addChild(item)
             else: self.navigation.addTopLevelItem(item)
             self.nav_items[key] = item
@@ -1095,7 +1201,10 @@ class MountManager(QMainWindow):
         name = name.strip()
         if not name or name in (".", "..") or "/" in name or any(ord(c) < 32 for c in name) or len(name.encode()) > 255:
             self.message.setText("请输入有效名称，不能含斜杠或控制字符。"); return
-        self.spawn(uuid.uuid4().hex, name)
+        slot = uuid.uuid4().hex
+        self.spawn(slot, name)
+        if slot in self.pages:
+            self.pages[slot].configure_account()
 
     def open_task(self):
         slot = self.selected()
@@ -1367,7 +1476,7 @@ class MountManager(QMainWindow):
             else: self.message.setText(f"已请求启动「{name}」；启动完成后可再次重试。")
             self.refresh_status(slot)
             self.launchers.remove(launcher); launcher.deleteLater()
-        launcher.completed.connect(done); launcher.start(enable=True)
+        launcher.completed.connect(done); launcher.start(enable=False)
         return True
 
     def start_mount(self, slot=None):

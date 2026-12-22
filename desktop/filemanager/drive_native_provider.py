@@ -94,6 +94,7 @@ def build_provider(FileManager):
             self.root = None
             self.connection = "locked"
             self.preview_only = False
+            self.full_sync = False
             self.cache = {}
             self.files = OrderedDict()
             self.pending = set()
@@ -239,6 +240,7 @@ def build_provider(FileManager):
                 self.root = os.path.normpath(data["mount"]) if not failed else None
                 self.connection = data.get("connection", "locked") if data else "locked"
                 self.preview_only = data.get("preview_only") is True if data else False
+                self.full_sync = bool(data and data.get('sync_mode') == 'full')
                 if old_root != self.root or old_preview != self.preview_only:
                     self.cache.clear()
                     self.pending.clear()
@@ -377,6 +379,8 @@ def build_provider(FileManager):
                 ("release", "释放空间", "ReleaseSpace", None),
                 ("retry", "重试下载", "RetryDownloads", None),
             ]:
+                if self.full_sync and method != 'RetryDownloads':
+                    continue
                 item = FileManager.MenuItem(name="DriveNative::" + key, label=label, tip="", icon="")
                 item.connect("activate", self._activate, paths, method, value)
                 submenu.append_item(item)
@@ -384,7 +388,7 @@ def build_provider(FileManager):
 
         def _activate(self, _item, paths, method, value):
             # A menu may outlive a mode transition; the backend also validates.
-            if self.preview_only:
+            if self.preview_only or (self.full_sync and method != 'RetryDownloads'):
                 return
             if method == "ReleaseSpace":
                 self._release(paths)
