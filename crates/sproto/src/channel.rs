@@ -1,5 +1,8 @@
 use rustls::pki_types::ServerName;
 #[cfg(test)]
+#[path = "channel_first_frame_tests.rs"]
+mod first_frame_tests;
+#[cfg(test)]
 #[path = "channel_idle_tests.rs"]
 mod idle_tests;
 use std::{
@@ -67,8 +70,19 @@ impl AsyncWrite for DynStream {
     }
 }
 
+// Some peers miss an application frame sent immediately after TLS Finished
+// (#103). Bound the compatibility delay and allow a zero-delay control group.
+fn first_frame_gap(value: Option<&str>) -> Duration {
+    let ms = value
+        .and_then(|v| v.parse::<u64>().ok())
+        .filter(|&v| v <= 1_000)
+        .unwrap_or(50);
+    Duration::from_millis(ms)
+}
+
 pub struct Channel {
     writer: WriteHalf<DynStream>,
+    tls_completed: Option<Instant>,
     pub alive_interval: Option<u64>,
     last_active: std::time::Instant,
     reader: BufReader<crate::receive_activity::Reader<ReadHalf<DynStream>>>,
@@ -119,7 +133,7 @@ impl Channel {
         tls: TlsMode,
         tls_config: Option<&Arc<rustls::ClientConfig>>,
     ) -> Result<Self> {
-        tracing::debug!(host, port, ?tls, "tcp connect");
+        tracing::debug!(?tls, "tcp connect");
         let tcp = tokio::time::timeout(Duration::from_secs(12), TcpStream::connect((host, port)))
             .await
             .map_err(|_| Error::Timeout("TCP connect"))??;
@@ -168,9 +182,20 @@ impl Channel {
                 )
                 .await
                 .map_err(|_| Error::Timeout("TLS handshake"))??;
-                tracing::debug!("tls complete");
-
-                Ok(Self::from_stream(tls_stream))
+                let completed = Instant::now();
+                let gap = first_frame_gap(
+                    std::env::var("DRIVE_NATIVE_TLS_FIRST_FRAME_MS")
+                        .ok()
+                        .as_deref(),
+                );
+                // Part of setup, before the first request's response timer.
+                // No reconnect or replay of authentication or mutation frames.
+                if !gap.is_zero() {
+                    tokio::time::sleep(gap).await;
+                }
+                let mut channel = Self::from_stream(tls_stream);
+                channel.tls_completed = Some(completed);
+                Ok(channel)
             }
         }
     }
@@ -182,6 +207,7 @@ impl Channel {
         let (read_half, write_half) = tokio::io::split(dyn_stream);
         Self {
             writer: write_half,
+            tls_completed: None,
             alive_interval: None,
             last_active: Instant::now(),
             reader: BufReader::new(crate::receive_activity::Reader::new(read_half)),
@@ -190,6 +216,9 @@ impl Channel {
 
     pub async fn send(&mut self, scmd: u8, obj: &PObject) -> Result<()> {
         self.last_active = Instant::now();
+        if let Some(completed) = self.tls_completed.take() {
+            crate::diagnostics::tls_first_send(completed);
+        }
         frame::send_message(&mut self.writer, scmd, obj).await
     }
 
