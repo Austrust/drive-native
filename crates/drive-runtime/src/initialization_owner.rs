@@ -724,9 +724,14 @@ impl Bridge {
                     .confirm_initialization_fence(&ticket, ticket.cursor())
                     .map_err(io::Error::other)?;
                 let mut invalidations = store.snapshot_invalidations().map_err(io::Error::other)?;
+                // The ten-second sample can still contain pending directories.
+                // The receipt is no longer queryable after the ready transition.
+                // Diagnostics must never gate a valid commit.
+                let final_queue = store.initialization_queue_summary(&run).ok();
                 store
                     .complete_initialization(&run)
                     .map_err(io::Error::other)?;
+                self.initialization.work.finish_queue(final_queue);
                 invalidations.extend(store.snapshot_invalidations().map_err(io::Error::other)?);
                 self.session_pending.store(false, Ordering::Release);
                 self.initialization.work.count(Counter::Checkpoints, 1);

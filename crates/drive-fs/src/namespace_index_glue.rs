@@ -64,13 +64,23 @@ impl Binding {
             return;
         }
         let Ok(_refresh) = self.refresh.try_lock() else { return; };
-        let Ok(guard) = store.try_lock() else { return; };
+        // A large namespace scan can take hundreds of milliseconds. Observe
+        // committed WAL without holding the Store writer or blocking FUSE.
+        // Both short leases must identify the very same verified generation.
+        let Some((state, watermark)) = store.namespace_observation() else { return; };
+        self.ready.store(false, Ordering::Release);
+        self.token.store(u64::MAX, Ordering::Release);
+        let Ok(reader) = store.read_only() else { return; };
         let started = std::time::Instant::now();
-        let outcome = self.index.ensure_fresh(&guard);
-        // finish_projection captures the published token while the exclusive
-        // projection lease is still held. Reading a token after plain drop
-        // could bind this index to a different concurrent writer's generation.
-        let state = guard.finish_projection();
+        let outcome = self.index.refresh_observed(&reader, watermark, store);
+        let Some(after) = store.try_projection_read() else {
+            self.index.invalidate(drive_core::namespace_index::InvalidateHint::All);
+            return;
+        };
+        if after.state() != state {
+            self.index.invalidate(drive_core::namespace_index::InvalidateHint::All);
+            return;
+        }
         if outcome == RefreshOutcome::Refreshed {
             diagnostics::value(diagnostics::Stage::IndexBuildUs, started.elapsed().as_micros().min(u64::MAX as u128) as u64);
         }
@@ -81,8 +91,9 @@ impl Binding {
         }
         // A failed builder can leave an old snapshot present. Never bind it to
         // this newer Store token merely because is_degraded() is still false.
-        self.ready.store(outcome != RefreshOutcome::Degraded && state.verified, Ordering::Release);
         self.token.store(word(state), Ordering::Release);
+        self.ready.store(outcome != RefreshOutcome::Degraded, Ordering::Release);
+        drop(after);
     }
 }
 

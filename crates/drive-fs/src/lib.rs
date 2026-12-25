@@ -595,6 +595,13 @@ impl Filesystem for CacheFilesystem {
         config
             .set_time_granularity(Duration::from_secs(1))
             .map_err(|_| libc::EINVAL)?;
+        // Without atomic O_TRUNC Linux sends a separate path SETATTR(0).
+        // That request must checkpoint immediately, racing the actual write
+        // with an independent empty upload. writable::open already handles
+        // O_TRUNC on the draft and publishes it on fsync/close.
+        if self.writable {
+            let _ = config.add_capabilities(fuser::consts::FUSE_ATOMIC_O_TRUNC);
+        }
         // Issue #59: never inherit the vendored fuser defaults (16/12). One
         // slow family must not occupy every background slot; the configured
         // values are applied here and become visible to the kernel in
@@ -1200,7 +1207,7 @@ impl Filesystem for CacheFilesystem {
     }
     fn fsync(&mut self, _req: &Request<'_>, ino: u64, fh: u64, _datasync: bool, reply: ReplyEmpty) {
         let deadline = request::RequestDeadline::new(request::Op::Flush);
-        writable::sync(self, ino, fh, false, reply, deadline)
+        writable::sync(self, ino, fh, writable::SyncKind::Fsync, reply, deadline)
     }
     fn flush(
         &mut self,
@@ -1211,7 +1218,7 @@ impl Filesystem for CacheFilesystem {
         reply: ReplyEmpty,
     ) {
         let deadline = request::RequestDeadline::new(request::Op::Flush);
-        writable::sync(self, ino, fh, false, reply, deadline)
+        writable::sync(self, ino, fh, writable::SyncKind::Flush, reply, deadline)
     }
     fn setattr(
         &mut self,
@@ -1421,7 +1428,7 @@ impl Filesystem for CacheFilesystem {
         reply: ReplyEmpty,
     ) {
         let deadline = request::RequestDeadline::new(request::Op::Release);
-        writable::sync(self, ino, fh, true, reply, deadline)
+        writable::sync(self, ino, fh, writable::SyncKind::Release, reply, deadline)
     }
 }
 

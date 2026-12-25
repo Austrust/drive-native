@@ -178,9 +178,12 @@ impl Metrics {
             .is_none_or(|time| time.elapsed().as_secs() >= 10)
     }
     pub fn queue(&self, queue: drive_core::initialization_store::InitializationQueueSummary) {
+        self.finish_queue(Some(queue));
+    }
+    pub fn finish_queue(&self, queue: Option<drive_core::initialization_store::InitializationQueueSummary>) {
         let mut s = self.state.lock().unwrap();
-        s.snapshot.queue = Some(queue);
-        s.queue_at = Some(Instant::now());
+        s.queue_at = queue.as_ref().map(|_| Instant::now());
+        s.snapshot.queue = queue;
     }
     pub fn span(&self, stage: Stage) -> Span<'_> {
         let start = Instant::now();
